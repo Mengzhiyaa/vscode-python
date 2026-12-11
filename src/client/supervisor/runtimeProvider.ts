@@ -2,14 +2,17 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { Commands } from '../common/constants';
 import { FileSystemPathUtils } from '../common/platform/fs-paths';
 import type { IInterpreterPathService } from '../common/types';
 import { useEnvExtension } from '../envExt/api.internal';
 import { IInterpreterService } from '../interpreter/contracts';
+import { hasPrefixCondaEnv, hasVenv } from '../pythonEnvironments/creation/common/commonUtils';
+import type { CreateEnvironmentResult } from '../pythonEnvironments/creation/proposed.createEnvApis';
 import { isParentPath } from '../pythonEnvironments/common/externalDependencies';
 import { EnvironmentType, PythonEnvironment, virtualEnvTypes } from '../pythonEnvironments/info';
 import { getPythonDiscoveryRootSignature } from './discoveryRootSignature';
-import { createInterpreterRanking } from './interpreterRanking';
+import { createInterpreterRanking, InterpreterPickerGroup } from './interpreterRanking';
 import { createApkKernelSpec, isApkBinaryAvailable, resolveApkBinaryPath } from './kernelSpec';
 import { PythonLanguageLspFactory } from './pythonLsp';
 import type {
@@ -43,7 +46,7 @@ type PythonRuntimeExtraData = {
 
 type InterpreterQuickPickItem = vscode.QuickPickItem & {
     installation?: PythonRuntimeInstallation;
-    browse?: boolean;
+    action?: 'browse' | 'create';
 };
 
 const RUNTIME_SESSION_LOCATION = {
@@ -226,26 +229,68 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         );
         const interpreters = this.listInterpreterEnvironments(ranking, resource, active);
         const suggestedPath = preselectedPath ?? interpreters.find(ranking.canRecommend)?.path;
-        const items: InterpreterQuickPickItem[] = interpreters.map((interpreter) => {
+        const groups = new Map<InterpreterPickerGroup | 'suggested', InterpreterQuickPickItem[]>();
+        for (const interpreter of interpreters) {
             const installation = this.installationFromEnvironment(interpreter);
             const sourceLabel = getSourceLabel(installation.envType);
             const version = installation.version ?? 'Unknown';
             const label = installation.envName ?? installation.displayName ?? path.basename(installation.pythonPath);
-            return {
+            const group = ranking.group(interpreter);
+            const suggested =
+                group !== 'unsupported' && !!suggestedPath && comparePaths(installation.pythonPath, suggestedPath);
+            const section = suggested ? 'suggested' : group;
+            const description =
+                suggested && group === 'project'
+                    ? vscode.l10n.t('Project environment')
+                    : suggested && active?.path && comparePaths(installation.pythonPath, active.path)
+                      ? vscode.l10n.t('Active interpreter')
+                      : undefined;
+            const entries = groups.get(section) ?? [];
+            entries.push({
                 label,
                 iconPath: this.getRuntimeIconPath(installation),
-                description: `${version} • ${sourceLabel}`,
+                description: [version, sourceLabel, description].filter(Boolean).join(' • '),
                 detail: installation.pythonPath,
-                picked: suggestedPath ? comparePaths(installation.pythonPath, suggestedPath) : false,
                 installation,
-            };
-        });
+            });
+            groups.set(section, entries);
+        }
+        const sections = [
+            ['suggested', vscode.l10n.t('Suggested')],
+            ['project', vscode.l10n.t('Project Environments')],
+            ['named', vscode.l10n.t('Global Environments')],
+            ['other', vscode.l10n.t('Python Installations')],
+            ['unsupported', vscode.l10n.t('Unsupported Versions')],
+        ] as const;
+        const items: InterpreterQuickPickItem[] = [];
+        for (const [group, label] of sections) {
+            const entries = groups.get(group);
+            if (entries?.length) {
+                items.push({ label, kind: vscode.QuickPickItemKind.Separator }, ...entries);
+            }
+        }
+
+        const workspace = vscode.workspace.workspaceFolders?.[0];
+        if (
+            options.allowBrowse !== false &&
+            workspace?.uri.scheme === 'file' &&
+            vscode.workspace.isTrusted &&
+            !interpreters.some((interpreter) => {
+                const group = ranking.group(interpreter);
+                return group === 'project' || group === 'named';
+            }) &&
+            !(await hasVenv(workspace)) &&
+            !(await hasPrefixCondaEnv(workspace)) &&
+            (await this.shouldSuggestEnvironmentCreation(workspace).catch(() => false))
+        ) {
+            items.push({ label: vscode.l10n.t('Create Python Environment…'), action: 'create' });
+        }
 
         if (options.allowBrowse !== false) {
             items.push({
                 label: 'Browse for interpreter...',
                 description: 'Select a Python executable manually',
-                browse: true,
+                action: 'browse',
             });
         }
 
@@ -260,8 +305,18 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             return undefined;
         }
 
-        if (selection.browse) {
+        if (selection.action === 'browse') {
             return this.browseForInstallation();
+        }
+        if (selection.action === 'create' && workspace) {
+            const created = await vscode.commands.executeCommand<CreateEnvironmentResult>(Commands.Create_Environment, {
+                workspaceFolder: workspace,
+                selectEnvironment: false,
+            });
+            const interpreter = created?.path
+                ? await this.interpreterService.getInterpreterDetails(created.path, workspace.uri)
+                : undefined;
+            return interpreter ? this.installationFromEnvironment(interpreter) : undefined;
         }
 
         return selection.installation;
@@ -382,6 +437,19 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         const globs = ['**/*.py', 'pyproject.toml', 'requirements.txt', 'setup.py', 'Pipfile', '.venv', '.conda'];
         const glob = `{${globs.join(',')}}`;
         return (await vscode.workspace.findFiles(glob, '**/node_modules/**', 1)).length > 0;
+    }
+
+    private async shouldSuggestEnvironmentCreation(workspace: vscode.WorkspaceFolder): Promise<boolean> {
+        const projectFiles = new vscode.RelativePattern(
+            workspace,
+            '{**/*.py,pyproject.toml,requirements.txt,setup.py,Pipfile,uv.lock}',
+        );
+        const exclude = '**/{.git,.venv,.conda,node_modules}/**';
+        if ((await vscode.workspace.findFiles(projectFiles, exclude, 1)).length > 0) {
+            return true;
+        }
+        const contents = new vscode.RelativePattern(workspace, '**/*');
+        return (await vscode.workspace.findFiles(contents, exclude, 1)).length === 0;
     }
 
     getDiscoveryRootSignature() {

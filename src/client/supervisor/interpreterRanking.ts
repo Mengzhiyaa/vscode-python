@@ -4,10 +4,13 @@
 import { realpathSync } from 'fs';
 import * as path from 'path';
 import { getUserHomeDir } from '../common/utils/platform';
+import { PythonEnvType } from '../pythonEnvironments/base/info';
 import { isParentPath, normCasePath } from '../pythonEnvironments/common/externalDependencies';
 import { EnvironmentType, PythonEnvironment, virtualEnvTypes } from '../pythonEnvironments/info';
 
 const projectEnvironmentNames = new Set(['.venv', 'venv', '.virtualenv', '.conda']);
+
+export type InterpreterPickerGroup = 'project' | 'named' | 'other' | 'unsupported';
 
 function pathSpellings(value: string): string[] {
     try {
@@ -110,7 +113,10 @@ export function createInterpreterRanking(options: {
         if (isInside(interpreter, workspaces)) {
             return 1;
         }
-        if (virtualEnvTypes.includes(interpreter.envType) && interpreter.envName && interpreter.envName !== 'base') {
+        const namedEnvironment =
+            virtualEnvTypes.includes(interpreter.envType) ||
+            (interpreter.envType === EnvironmentType.Pyenv && interpreter.type === PythonEnvType.Virtual);
+        if (namedEnvironment && interpreter.envName && interpreter.envName !== 'base') {
             return 2;
         }
         return 3;
@@ -129,6 +135,12 @@ export function createInterpreterRanking(options: {
 
     return {
         compare,
+        group(interpreter: PythonEnvironment): InterpreterPickerGroup {
+            if (versionStatus(interpreter, maximumMinor) === 3) {
+                return 'unsupported';
+            }
+            return (['project', 'project', 'named', 'other'] as const)[locality(interpreter)];
+        },
         isVisible,
         canRecommend: (interpreter: PythonEnvironment) =>
             isExplicit(interpreter) || versionStatus(interpreter, maximumMinor) < 3,

@@ -179,6 +179,9 @@ suite('Python Supervisor - Runtime Provider', () => {
         expect([other, unbundled, shared, prerelease, project].filter(ranking.isVisible).sort(ranking.compare)).to
             .deep.equal([project, shared, prerelease, unbundled]);
         expect(ranking.canRecommend(unbundled)).to.equal(false);
+        expect(ranking.group(unbundled)).to.equal('unsupported');
+        expect(ranking.group(project)).to.equal('project');
+        expect(ranking.group({ ...shared, envName: 'analysis' })).to.equal('named');
         expect(ranking.isVisible({ ...other, sysPrefix: '', envPath: other.path })).to.equal(false);
         const selected = createInterpreterRanking({ ...options, explicitPath: other.path });
         expect([project, other].filter(selected.isVisible).sort(selected.compare)).to.deep.equal([other, project]);
