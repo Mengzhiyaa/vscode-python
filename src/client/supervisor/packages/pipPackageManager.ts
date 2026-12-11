@@ -14,6 +14,7 @@ import { PIP_INDEX_ENV_VARS, resolvePythonIndexUrl } from './packageIndex';
 import { requestPackageRepository } from './packageRepositoryRequest';
 import { searchPyPI, searchPyPIVersions } from './pypiSearch';
 import { buildRequirementsFile } from './requirementsFile';
+import { runWithRequirementsSync } from './requirementsSync';
 import type { IPackageManager, PackageSession } from './types';
 import { findWorkspaceRequirementsFile, USE_REQUIREMENTS_FILE_SETTING } from './workspaceRequirements';
 
@@ -88,9 +89,21 @@ export class PipPackageManager implements IPackageManager {
         await this._ensurePip();
         const requirementsPath = await this._getWorkspaceRequirementsPath();
         if (requirementsPath) {
-            await this._executePipInTerminal(
-                ['install', ...this._formatPackageSpecs(packages), '-r', requirementsPath, ...this._getProxyFlags()],
-                token,
+            await runWithRequirementsSync(
+                {
+                    file: requirementsPath,
+                    change: 'install',
+                    names: packages.map(({ name }) => name),
+                    getPackages: (currentToken) => this.getPackages(currentToken),
+                    log: this._logChannel,
+                    token,
+                },
+                (currentToken, reportErrors) =>
+                    this._executePipInTerminal(
+                        ['install', ...this._formatPackageSpecs(packages), '-r', requirementsPath, ...this._getProxyFlags()],
+                        currentToken,
+                        reportErrors,
+                    ),
             );
             return;
         }
@@ -103,7 +116,18 @@ export class PipPackageManager implements IPackageManager {
             return;
         }
         await this._ensurePip();
-        await this._executePipInTerminal(['uninstall', '-y', ...packageNames], token);
+        await runWithRequirementsSync(
+            {
+                file: await this._getWorkspaceRequirementsPath(),
+                change: 'uninstall',
+                names: packageNames,
+                getPackages: (currentToken) => this.getPackages(currentToken),
+                log: this._logChannel,
+                token,
+            },
+            (currentToken, reportErrors) =>
+                this._executePipInTerminal(['uninstall', '-y', ...packageNames], currentToken, reportErrors),
+        );
     }
 
     async updatePackages(packages: PackageSpec[], token?: vscode.CancellationToken): Promise<void> {
@@ -198,13 +222,14 @@ export class PipPackageManager implements IPackageManager {
     }
 
     private async _getWorkspaceRequirementsPath(): Promise<string | undefined> {
-        if (
-            vscode.workspace.getConfiguration?.('python')?.get<boolean>(USE_REQUIREMENTS_FILE_SETTING, true) === false
-        ) {
+        const workspaceService = this._serviceContainer.get<IWorkspaceService>(IWorkspaceService);
+        const resource = workspaceService.workspaceFolders?.[0]?.uri;
+        const configuration = vscode.workspace.getConfiguration?.('python', resource);
+        if (configuration?.get<boolean>(USE_REQUIREMENTS_FILE_SETTING, true) === false) {
             return undefined;
         }
         return findWorkspaceRequirementsFile(
-            this._serviceContainer.get<IWorkspaceService>(IWorkspaceService),
+            workspaceService,
             this._serviceContainer.get<IFileSystem>(IFileSystem),
         );
     }
@@ -247,7 +272,11 @@ export class PipPackageManager implements IPackageManager {
         return proxy ? ['--proxy', proxy] : [];
     }
 
-    private async _executePipInTerminal(args: string[], token?: vscode.CancellationToken): Promise<void> {
+    private async _executePipInTerminal(
+        args: string[],
+        token?: vscode.CancellationToken,
+        reportErrors = false,
+    ): Promise<void> {
         const terminal = this._serviceContainer
             .get<ITerminalServiceFactory>(ITerminalServiceFactory)
             .getTerminalService({ title: 'Python Packages' });
@@ -256,7 +285,7 @@ export class PipPackageManager implements IPackageManager {
             void terminal.sendText('\x03');
         });
         try {
-            await terminal.sendCommand(this._pythonPath, ['-m', 'pip', ...args], token, false);
+            await terminal.sendCommand(this._pythonPath, ['-m', 'pip', ...args], token, reportErrors);
         } finally {
             cancellation?.dispose();
         }

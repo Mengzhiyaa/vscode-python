@@ -18,6 +18,7 @@ import type { LanguageRuntimePackage, PackageSpec, PackageRepositoryRequest, Pac
 import { resolvePythonIndexUrl, UV_INDEX_ENV_VARS } from './packageIndex';
 import { fetchMetadataWithOutdated } from './packageMetadata';
 import { buildRequirementsFile } from './requirementsFile';
+import { runWithRequirementsSync } from './requirementsSync';
 import { findWorkspaceRequirementsFile, USE_REQUIREMENTS_FILE_SETTING } from './workspaceRequirements';
 import { searchPyPI, searchPyPIVersions } from './pypiSearch';
 import { IPackageManager, PackageSession } from './types';
@@ -106,7 +107,17 @@ export class UvPackageManager implements IPackageManager {
                 // command line plus -r <file> (verbatim). The resolver intersects
                 // the target with the file; a conflict fails atomically.
                 const args = ['pip', 'install', ...packageSpecs, '-r', requirementsPath, '--python', this._pythonPath];
-                await this._executeUvInTerminal(args, token);
+                await runWithRequirementsSync(
+                    {
+                        file: requirementsPath,
+                        change: 'install',
+                        names: packages.map(({ name }) => name),
+                        getPackages: (currentToken) => this.getPackages(currentToken),
+                        log: this._logChannel,
+                        token,
+                    },
+                    (currentToken) => this._executeUvInTerminal(args, currentToken),
+                );
             } else {
                 // Re-resolve against the full installed set: name every installed
                 // package (bare) plus the new package(s) so an inconsistent install
@@ -144,7 +155,17 @@ export class UvPackageManager implements IPackageManager {
         } else {
             // Environment workflow: uv pip uninstall --python <path> <packages>
             const args = ['pip', 'uninstall', '--python', this._pythonPath, ...packages];
-            await this._executeUvInTerminal(args, token);
+            await runWithRequirementsSync(
+                {
+                    file: await this._getWorkspaceRequirementsPath(),
+                    change: 'uninstall',
+                    names: packages,
+                    getPackages: (currentToken) => this.getPackages(currentToken),
+                    log: this._logChannel,
+                    token,
+                },
+                (currentToken) => this._executeUvInTerminal(args, currentToken),
+            );
         }
     }
 
@@ -274,13 +295,15 @@ export class UvPackageManager implements IPackageManager {
      * Path to the workspace-root `requirements.txt` if present, else undefined.
      */
     private async _getWorkspaceRequirementsPath(): Promise<string | undefined> {
+        const workspaceService = this._serviceContainer.get<IWorkspaceService>(IWorkspaceService);
+        const resource = workspaceService.workspaceFolders?.[0]?.uri;
         // Opt-out: when the setting is disabled, ignore requirements.txt so the
         // env workflow falls back to the uv pip freeze re-resolve path. This does
         // not affect the project (uv add) workflow, which is selected separately.
-        if (!vscode.workspace.getConfiguration('python').get<boolean>(USE_REQUIREMENTS_FILE_SETTING, true)) {
+        const configuration = vscode.workspace.getConfiguration('python', resource);
+        if (configuration?.get<boolean>(USE_REQUIREMENTS_FILE_SETTING, true) === false) {
             return undefined;
         }
-        const workspaceService = this._serviceContainer.get<IWorkspaceService>(IWorkspaceService);
         const fileSystem = this._serviceContainer.get<IFileSystem>(IFileSystem);
         return findWorkspaceRequirementsFile(workspaceService, fileSystem);
     }

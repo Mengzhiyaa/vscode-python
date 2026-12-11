@@ -42,7 +42,7 @@ export interface ITerminalService extends IDisposable {
      * @param {string} command
      * @param {string[]} args
      * @param {CancellationToken} [cancel] If provided, then wait till the command is executed in the terminal.
-     * @param {boolean} [swallowExceptions] Whether to swallow exceptions raised as a result of the execution of the command. Defaults to `true`.
+     * @param {boolean} [reportErrors] Whether to reject when the command fails. Defaults to `true`.
      * @returns {Promise<void>}
      * @memberof ITerminalService
      */
@@ -50,7 +50,7 @@ export interface ITerminalService extends IDisposable {
         command: string,
         args: string[],
         cancel?: CancellationToken,
-        swallowExceptions?: boolean,
+        reportErrors?: boolean,
     ): Promise<void>;
     /** @deprecated */
     sendText(text: string): Promise<void>;

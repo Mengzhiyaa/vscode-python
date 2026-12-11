@@ -4,13 +4,13 @@
 import { assert } from 'chai';
 import * as path from 'path';
 import { anything, deepEqual, instance, mock, verify, when } from 'ts-mockito';
-import { CancellationTokenSource } from 'vscode';
+import { CancellationTokenSource, EventEmitter } from 'vscode';
 import { CancellationError } from '../../../client/common/cancellation';
 import { FileSystem } from '../../../client/common/platform/fileSystem';
 import { IFileSystem } from '../../../client/common/platform/types';
 import { TerminalService } from '../../../client/common/terminal/service';
 import { SynchronousTerminalService } from '../../../client/common/terminal/syncTerminalService';
-import { createDeferredFrom } from '../../../client/common/utils/async';
+import { createDeferred, createDeferredFrom } from '../../../client/common/utils/async';
 import { EXTENSION_ROOT_DIR } from '../../../client/constants';
 import { IInterpreterService } from '../../../client/interpreter/contracts';
 import { InterpreterService } from '../../../client/interpreter/interpreterService';
@@ -21,12 +21,17 @@ suite('Terminal Service (synchronous)', () => {
     let fs: IFileSystem;
     let interpreterService: IInterpreterService;
     let terminalService: TerminalService;
+    let terminalClosed: EventEmitter<void>;
+
     setup(() => {
         fs = mock(FileSystem);
         interpreterService = mock(InterpreterService);
         terminalService = mock(TerminalService);
+        terminalClosed = new EventEmitter<void>();
+        when(terminalService.onDidCloseTerminal).thenReturn(terminalClosed.event);
         service = new SynchronousTerminalService(instance(fs), instance(interpreterService), instance(terminalService));
     });
+    teardown(() => terminalClosed.dispose());
     suite('Show, sendText and dispose should invoke corresponding methods in wrapped TerminalService', () => {
         test('Show should invoke show in terminal', async () => {
             when(terminalService.show(anything())).thenResolve();
@@ -72,6 +77,20 @@ suite('Terminal Service (synchronous)', () => {
             when(terminalService.sendCommand('cmd', deepEqual(['1', '2']))).thenResolve();
             await service.sendCommand('cmd', ['1', '2']);
             verify(terminalService.sendCommand('cmd', deepEqual(['1', '2']))).once();
+        });
+        test('rejects an awaited command when the terminal closes before completion', async () => {
+            const cancel = new CancellationTokenSource();
+            const sent = createDeferred<void>();
+            when(terminalService.sendCommand(anything(), anything())).thenCall(async () => sent.resolve());
+            when(interpreterService.getActiveInterpreter(undefined)).thenResolve(undefined);
+            when(fs.createTemporaryFile('.log')).thenResolve({ filePath: 'command.log', dispose: noop });
+            when(fs.readFile(anything())).thenResolve('');
+
+            const completed = service.sendCommand('cmd', [], cancel.token);
+            await sent.promise;
+            terminalClosed.fire();
+            await assert.isRejected(completed, 'The terminal was closed.');
+            cancel.dispose();
         });
         test('run sendCommand in terminalService should be cancelled', async () => {
             const cancel = new CancellationTokenSource();

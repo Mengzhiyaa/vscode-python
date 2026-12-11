@@ -703,6 +703,12 @@
                     "scope": "resource",
                     "type": "boolean"
                 },
+                "python.packageManager.autoUpdateRequirements": {
+                    "default": false,
+                    "markdownDescription": "%python.packageManager.autoUpdateRequirements.description%",
+                    "scope": "resource",
+                    "type": "boolean"
+                },
                 "python.locator": {
                     "default": "js",
                     "description": "%python.locator.description%",
