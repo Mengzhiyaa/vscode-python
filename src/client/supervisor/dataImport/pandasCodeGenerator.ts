@@ -374,3 +374,25 @@ export function generatePandasImportCode(request: PandasImportRequest): PandasIm
 
     return { code: lines.join('\n'), unsupported };
 }
+
+export function generateSasImportCode(
+    request: Pick<PandasImportRequest, 'pathLiteral' | 'variableName' | 'view'>,
+    format: 'sas7bdat' | 'xpt',
+): PandasImportResult {
+    const reader = format === 'xpt' ? 'read_xport' : 'read_sas7bdat';
+    const { variableName, pathLiteral, view } = request;
+    const lines = [
+        'import pyreadstat as _pyreadstat',
+        '',
+        `# Load ${variableName} data`,
+        `${variableName} = _pyreadstat.${reader}(${pathLiteral})[0]`,
+    ];
+    const unsupported: string[] = [];
+    if (view) {
+        const statements = translateView(variableName, view, undefined, unsupported);
+        if (statements.length > 0) {
+            lines.push('', '# Filter and sort as shown in the Data Explorer', ...statements);
+        }
+    }
+    return { code: [...lines, ''].join('\n'), unsupported };
+}

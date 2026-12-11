@@ -8,7 +8,7 @@ import { registerApkDebugAdapterFactory } from './apkDebugger';
 import { registerSupervisorEnvironmentContributions } from './environmentContributions';
 import { PythonLanguageContribution } from './pythonLanguageContribution';
 import { disposePythonLspOutputChannel } from './pythonLsp';
-import { registerPandasDataImporter } from './dataImport/pandasImporter';
+import { registerPythonDataImporters } from './dataImport/pandasImporter';
 import type {
     ILanguageRegistrationHandle,
     ILanguageContributionServices,
@@ -126,7 +126,7 @@ export async function activateSupervisor(
         }
         context.subscriptions.push(registerSupervisorEnvironmentContributions(context, api));
         if (typeof api.registerDataImporter === 'function') {
-            context.subscriptions.push(registerPandasDataImporter(api));
+        context.subscriptions.push(registerPythonDataImporters(api));
         }
         registered = true;
         registrationHandle = handle;
