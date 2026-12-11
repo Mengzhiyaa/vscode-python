@@ -27,7 +27,8 @@ export class PythonConsoleRuntimeRouter {
         resource?: vscode.Uri,
         runtimeMetadata?: LanguageRuntimeMetadata,
     ): Promise<LanguageRuntimeMetadata | undefined> {
-        const metadata = runtimeMetadata ?? (await this.resolveRuntimeMetadata(source, resource));
+        const metadata =
+            runtimeMetadata ?? (await this.resolveRuntimeMetadata(source, resource, !this.getLiveConsoleSession()));
         if (!metadata) {
             return undefined;
         }
@@ -69,8 +70,14 @@ export class PythonConsoleRuntimeRouter {
         };
     }
 
-    async resolveRuntimeMetadata(_source: string, resource?: vscode.Uri): Promise<LanguageRuntimeMetadata | undefined> {
-        const installation = await this._runtimeProvider.resolveActiveInstallation(this._services.logChannel, resource);
+    async resolveRuntimeMetadata(
+        _source: string,
+        resource?: vscode.Uri,
+        recommend = false,
+    ): Promise<LanguageRuntimeMetadata | undefined> {
+        const installation = recommend
+            ? await this._runtimeProvider.resolveRecommendedInstallation(this._services.logChannel, resource)
+            : await this._runtimeProvider.resolveActiveInstallation(this._services.logChannel, resource);
         if (installation) {
             return this.registerInstallation(installation);
         }

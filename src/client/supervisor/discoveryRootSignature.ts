@@ -150,6 +150,7 @@ export async function getPythonDiscoveryRootSignature(): Promise<RuntimeRootSign
 function getFilterSettingsDigest(): string {
     const config = vscode.workspace.getConfiguration('python');
     const payload = {
+        policyVersion: 2,
         include: config.get<string[]>('interpreters.include') ?? [],
         exclude: config.get<string[]>('interpreters.exclude') ?? [],
         override: config.get<string[]>('interpreters.override') ?? [],

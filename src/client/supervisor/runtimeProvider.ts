@@ -3,11 +3,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { FileSystemPathUtils } from '../common/platform/fs-paths';
+import type { IInterpreterPathService } from '../common/types';
+import { useEnvExtension } from '../envExt/api.internal';
 import { IInterpreterService } from '../interpreter/contracts';
 import { isParentPath } from '../pythonEnvironments/common/externalDependencies';
 import { EnvironmentType, PythonEnvironment, virtualEnvTypes } from '../pythonEnvironments/info';
 import { getPythonDiscoveryRootSignature } from './discoveryRootSignature';
-import { createApkKernelSpec, isApkBinaryAvailable } from './kernelSpec';
+import { createInterpreterRanking } from './interpreterRanking';
+import { createApkKernelSpec, isApkBinaryAvailable, resolveApkBinaryPath } from './kernelSpec';
 import { PythonLanguageLspFactory } from './pythonLsp';
 import type {
     ILanguageInstallationPickerOptions,
@@ -31,6 +34,7 @@ export interface PythonRuntimeInstallation {
     sysPrefix?: string;
     version?: string;
     architecture?: string;
+    preferredForStartup?: boolean;
 }
 
 type PythonRuntimeExtraData = {
@@ -134,6 +138,7 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
     constructor(
         private readonly _extensionContext: vscode.ExtensionContext,
         private readonly interpreterService: IInterpreterService,
+        private readonly interpreterPathService?: IInterpreterPathService,
     ) {}
 
     reportDiscoveredInstallation(installation: PythonRuntimeInstallation): void {
@@ -154,30 +159,41 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
     }
 
     async *discoverInstallations(logChannel: vscode.LogOutputChannel): AsyncGenerator<PythonRuntimeInstallation> {
-        if (!isApkBinaryAvailable(this._extensionContext, logChannel)) {
+        const binary = this.resolveBinaryForDiscovery(logChannel);
+        if (!binary) {
             return;
         }
-        await this.triggerInterpreterRefresh(logChannel);
-        for (const interpreter of this.listInterpreterEnvironments()) {
-            yield this.installationFromEnvironment(interpreter);
+        const resource = this.getPrimaryWorkspaceUri();
+        const active = await this.triggerInterpreterRefresh(logChannel, resource);
+        const ranking = this.getInterpreterRanking(resource, this.getExplicitPath(resource, active?.path), binary);
+        const interpreters = this.listInterpreterEnvironments(ranking, resource, active);
+        const preferred = interpreters.find(ranking.canRecommend);
+        for (const interpreter of interpreters) {
+            yield {
+                ...this.installationFromEnvironment(interpreter),
+                preferredForStartup: !!active && interpreter === preferred,
+            };
         }
     }
 
     async resolveInitialInstallation(
         logChannel: vscode.LogOutputChannel,
     ): Promise<PythonRuntimeInstallation | undefined> {
-        if (!isApkBinaryAvailable(this._extensionContext, logChannel)) {
+        return this.resolveRecommendedInstallation(logChannel);
+    }
+
+    async resolveRecommendedInstallation(
+        logChannel: vscode.LogOutputChannel,
+        resource = this.getPrimaryWorkspaceUri(),
+    ): Promise<PythonRuntimeInstallation | undefined> {
+        const binary = this.resolveBinaryForDiscovery(logChannel);
+        if (!binary) {
             return undefined;
         }
-        await this.triggerInterpreterRefresh(logChannel);
-        const resource = this.getPrimaryWorkspaceUri();
-        const activeInterpreter = await this.interpreterService.getActiveInterpreter(resource);
-        if (activeInterpreter) {
-            return this.installationFromEnvironment(activeInterpreter);
-        }
-
-        const [firstInterpreter] = this.listInterpreterEnvironments();
-        return firstInterpreter ? this.installationFromEnvironment(firstInterpreter) : undefined;
+        const active = await this.triggerInterpreterRefresh(logChannel, resource);
+        const ranking = this.getInterpreterRanking(resource, this.getExplicitPath(resource, active?.path), binary);
+        const preferred = this.listInterpreterEnvironments(ranking, resource, active).find(ranking.canRecommend);
+        return preferred ? { ...this.installationFromEnvironment(preferred), preferredForStartup: !!active } : undefined;
     }
 
     async resolveActiveInstallation(
@@ -193,25 +209,34 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         logChannel: vscode.LogOutputChannel,
         options: ILanguageInstallationPickerOptions = {},
     ): Promise<PythonRuntimeInstallation | undefined> {
-        if (!isApkBinaryAvailable(this._extensionContext, logChannel)) {
+        const binary = this.resolveBinaryForDiscovery(logChannel);
+        if (!binary) {
             void vscode.window.showErrorMessage(
                 'The APK kernel binary is unavailable or failed integrity validation. Python runtimes are disabled.',
             );
             return undefined;
         }
-        await this.triggerInterpreterRefresh(logChannel);
+        const resource = this.getPrimaryWorkspaceUri();
+        const active = await this.triggerInterpreterRefresh(logChannel, resource);
         const preselectedPath = options.preselectRuntimePath;
-        const items: InterpreterQuickPickItem[] = this.listInterpreterEnvironments().map((interpreter) => {
+        const ranking = this.getInterpreterRanking(
+            resource,
+            preselectedPath ?? this.getExplicitPath(resource, active?.path),
+            binary,
+        );
+        const interpreters = this.listInterpreterEnvironments(ranking, resource, active);
+        const suggestedPath = preselectedPath ?? interpreters.find(ranking.canRecommend)?.path;
+        const items: InterpreterQuickPickItem[] = interpreters.map((interpreter) => {
             const installation = this.installationFromEnvironment(interpreter);
             const sourceLabel = getSourceLabel(installation.envType);
             const version = installation.version ?? 'Unknown';
-            const label = installation.displayName ?? installation.envName ?? path.basename(installation.pythonPath);
+            const label = installation.envName ?? installation.displayName ?? path.basename(installation.pythonPath);
             return {
                 label,
                 iconPath: this.getRuntimeIconPath(installation),
                 description: `${version} • ${sourceLabel}`,
                 detail: installation.pythonPath,
-                picked: preselectedPath ? comparePaths(installation.pythonPath, preselectedPath) : false,
+                picked: suggestedPath ? comparePaths(installation.pythonPath, suggestedPath) : false,
                 installation,
             };
         });
@@ -278,7 +303,7 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             languageName: this.languageName,
             languageVersion: installation.version ?? '0.0.0',
             base64EncodedIconSvg: loadPythonIconBase64(this._extensionContext, logChannel),
-            startupBehavior: this.isActiveInstallation(installation)
+            startupBehavior: (installation.preferredForStartup ?? this.isActiveInstallation(installation))
                 ? RUNTIME_STARTUP_BEHAVIOR.Immediate
                 : RUNTIME_STARTUP_BEHAVIOR.Implicit,
             sessionLocation: RUNTIME_SESSION_LOCATION.Workspace,
@@ -384,7 +409,10 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         return !!this._activeInterpreterPath && comparePaths(installation.pythonPath, this._activeInterpreterPath);
     }
 
-    async triggerInterpreterRefresh(logChannel: vscode.LogOutputChannel, resource?: vscode.Uri): Promise<void> {
+    async triggerInterpreterRefresh(
+        logChannel: vscode.LogOutputChannel,
+        resource?: vscode.Uri,
+    ): Promise<PythonEnvironment | undefined> {
         try {
             // Match positron-python's discovery barrier: triggerRefresh() starts PET
             // discovery, or joins the refresh already started during activation.
@@ -401,8 +429,10 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
                 resource ?? this.getPrimaryWorkspaceUri(),
             );
             this._activeInterpreterPath = activeInterpreter?.path;
+            return activeInterpreter;
         } catch (error) {
             logChannel.warn(`[Python Supervisor] Failed to resolve active interpreter: ${error}`);
+            return undefined;
         }
     }
 
@@ -457,25 +487,64 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         return vscode.workspace.workspaceFolders?.[0]?.uri;
     }
 
-    private listInterpreterEnvironments(): PythonEnvironment[] {
-        const interpreters = this.interpreterService.getInterpreters(this.getPrimaryWorkspaceUri());
+    shouldDiscoverInterpreter(interpreter: PythonEnvironment): boolean {
+        if (this._runtimeIdsByPath.has(this.runtimePathKey(interpreter.path))) {
+            return true;
+        }
+        const resource = this.getPrimaryWorkspaceUri();
+        const explicit = this.getExplicitPath(resource, this._activeInterpreterPath);
+        return this.getInterpreterRanking(resource, explicit).isVisible(interpreter);
+    }
+
+    private getExplicitPath(resource: vscode.Uri | undefined, activePath: string | undefined): string | undefined {
+        const configured = this.interpreterPathService?.get(resource);
+        const activated = [process.env.VIRTUAL_ENV, process.env.CONDA_PREFIX].some(
+            (prefix) => prefix && activePath && isParentPath(activePath, prefix),
+        );
+        if (!this.interpreterPathService || useEnvExtension() || activated || (configured && configured !== 'python')) {
+            return activePath ?? configured;
+        }
+        return undefined;
+    }
+
+    private resolveBinaryForDiscovery(logChannel: vscode.LogOutputChannel): string | undefined {
+        try {
+            return resolveApkBinaryPath(this._extensionContext, logChannel);
+        } catch (error) {
+            logChannel.error(`[Python Supervisor] APK is unavailable; Python runtime discovery is disabled: ${error}`);
+            return undefined;
+        }
+    }
+
+    private getInterpreterRanking(resource?: vscode.Uri, explicitPath?: string, binary?: string) {
+        const workspacePaths = (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
+        const primaryWorkspacePath = resource
+            ? vscode.workspace.getWorkspaceFolder(resource)?.uri.fsPath ?? workspacePaths[0]
+            : workspacePaths[0];
+        const bundledApk =
+            binary &&
+            comparePaths(path.dirname(binary), path.join(this._extensionContext.extensionPath, 'resources', 'apk'));
+        const apkVersion = this._extensionContext.extension?.packageJSON?.positron?.binaryDependencies?.apk;
+        // A locally built APK can have newer Python support while reporting the last release version.
+        const maximumMinor = bundledApk && apkVersion === '0.1.2' ? 14 : undefined;
+        return createInterpreterRanking({ workspacePaths, primaryWorkspacePath, explicitPath, maximumMinor });
+    }
+
+    private listInterpreterEnvironments(
+        ranking: ReturnType<typeof createInterpreterRanking>,
+        resource: vscode.Uri | undefined,
+        active: PythonEnvironment | undefined,
+    ): PythonEnvironment[] {
+        const interpreters = this.interpreterService.getInterpreters(resource);
         const unique = new Map<string, PythonEnvironment>();
         for (const interpreter of interpreters) {
-            if (interpreter.path) {
-                unique.set(
-                    process.platform === 'win32' ? interpreter.path.toLowerCase() : interpreter.path,
-                    interpreter,
-                );
+            if (ranking.isVisible(interpreter)) {
+                unique.set(this.runtimePathKey(interpreter.path), interpreter);
             }
         }
-        return Array.from(unique.values()).sort((left, right) => {
-            if (this._activeInterpreterPath && comparePaths(left.path, this._activeInterpreterPath)) {
-                return -1;
-            }
-            if (this._activeInterpreterPath && comparePaths(right.path, this._activeInterpreterPath)) {
-                return 1;
-            }
-            return left.path.localeCompare(right.path);
-        });
+        if (active && ranking.isVisible(active)) {
+            unique.set(this.runtimePathKey(active.path), active);
+        }
+        return Array.from(unique.values()).sort(ranking.compare);
     }
 }

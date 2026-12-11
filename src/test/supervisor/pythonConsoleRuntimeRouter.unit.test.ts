@@ -11,6 +11,7 @@ suite('Python Supervisor - Console Runtime Router', () => {
     let runtimeProvider: {
         languageId: string;
         resolveActiveInstallation: sinon.SinonStub;
+        resolveRecommendedInstallation: sinon.SinonStub;
         createRuntimeMetadata: sinon.SinonStub;
         reportDiscoveredInstallation: sinon.SinonStub;
         isActiveInstallation: sinon.SinonStub;
@@ -36,6 +37,7 @@ suite('Python Supervisor - Console Runtime Router', () => {
         runtimeProvider = {
             languageId: PYTHON_LANGUAGE_ID,
             resolveActiveInstallation: sinon.stub(),
+            resolveRecommendedInstallation: sinon.stub(),
             createRuntimeMetadata: sinon.stub(),
             reportDiscoveredInstallation: sinon.stub(),
             isActiveInstallation: sinon.stub(),
@@ -118,7 +120,7 @@ suite('Python Supervisor - Console Runtime Router', () => {
             runtimeMetadata,
         };
 
-        runtimeProvider.resolveActiveInstallation.resolves(installation);
+        runtimeProvider.resolveRecommendedInstallation.resolves(installation);
         runtimeProvider.createRuntimeMetadata.returns(runtimeMetadata);
         services.runtimeSessionService.getConsoleSessionForLanguage.returns(undefined);
         services.runtimeSessionService.getSession.withArgs('session-1').returns(session);

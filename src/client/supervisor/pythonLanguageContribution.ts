@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Commands } from '../common/constants';
+import { IInterpreterPathService } from '../common/types';
 import { IInterpreterService, type PythonEnvironmentsChangedEvent } from '../interpreter/contracts';
 import { IServiceContainer } from '../ioc/types';
 import { PythonConsoleExecutionService } from './pythonConsoleExecutionService';
@@ -111,6 +112,7 @@ class PythonSupervisorController implements vscode.Disposable {
         let runtimeMetadata = await this._runtimeRouter.resolveRuntimeMetadata(
             PYTHON_START_SUPERVISOR_CONSOLE_COMMAND,
             executionResource,
+            true,
         );
         if (!runtimeMetadata) {
             const activeInstallation = await this._runtimeRouter.resolveActiveInstallation(executionResource);
@@ -145,7 +147,9 @@ class PythonSupervisorController implements vscode.Disposable {
     private async selectRuntime(): Promise<void> {
         const executionResource = this.getExecutionResource();
         const currentSession = this._runtimeRouter.getLiveConsoleSession();
-        const activeInstallation = await this._runtimeRouter.resolveActiveInstallation(executionResource);
+        const recommendation = currentSession
+            ? undefined
+            : await this._runtimeProvider.resolveRecommendedInstallation(this._services.logChannel, executionResource);
         const preferredRuntime = this._services.runtimeStartupService.getPreferredRuntime(PYTHON_LANGUAGE_ID);
         const installation = await this._services.runtimeSessionService.selectInstallation<PythonRuntimeInstallation>(
             PYTHON_LANGUAGE_ID,
@@ -154,8 +158,8 @@ class PythonSupervisorController implements vscode.Disposable {
                 forcePick: true,
                 persistSelection: true,
                 preselectRuntimePath:
-                    activeInstallation?.pythonPath ??
                     currentSession?.runtimeMetadata.runtimePath ??
+                    recommendation?.pythonPath ??
                     preferredRuntime?.runtimePath,
                 placeHolder: 'Select a Python interpreter for the Supervisor console',
                 title: 'Select Python Supervisor Runtime',
@@ -235,6 +239,7 @@ class PythonSupervisorController implements vscode.Disposable {
         // again so a replacement is registered with its current runtime metadata.
         const interpreter = await this.interpreterService.getInterpreterDetails(event.new.path);
         if (!interpreter || this._disposed) { return; }
+        if (!this._runtimeProvider.shouldDiscoverInterpreter(interpreter)) { return; }
         const installation = this._runtimeRouter.installationFromInterpreter(interpreter);
         const metadata = this._runtimeRouter.registerInstallation(installation);
         if (event.old && samePath(event.old.path, event.new.path)) {
@@ -302,7 +307,11 @@ export class PythonLanguageContribution {
         private readonly _serviceContainer: IServiceContainer,
         private readonly _dapEnabled = true,
     ) {
-        this.runtimeProvider = new PythonRuntimeProvider(_extensionContext, _interpreterService);
+        this.runtimeProvider = new PythonRuntimeProvider(
+            _extensionContext,
+            _interpreterService,
+            _serviceContainer.tryGet?.<IInterpreterPathService>(IInterpreterPathService),
+        );
     }
 
     getRuntimeSessionManager(logChannel: vscode.LogOutputChannel): PythonRuntimeSessionManager {
