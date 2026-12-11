@@ -19,6 +19,7 @@ import { Common, CreateEnv } from '../../common/utils/localize';
 import { executeCommand, registerCommand } from '../../common/vscodeApis/commandApis';
 import { Commands } from '../../common/constants';
 import { Resource } from '../../common/types';
+import { IActivatedEnvironmentLaunch } from '../../interpreter/contracts';
 import { sendTelemetryEvent } from '../../telemetry';
 import { EventName } from '../../telemetry/constants';
 
@@ -38,6 +39,8 @@ export interface CreateEnvironmentTriggerOptions {
     force?: boolean;
 }
 
+let activatedEnvironmentLaunch: IActivatedEnvironmentLaunch | undefined;
+
 async function createEnvironmentCheckForWorkspace(uri: Uri): Promise<void> {
     const workspace = getWorkspaceFolder(uri);
     if (!workspace) {
@@ -48,8 +51,10 @@ async function createEnvironmentCheckForWorkspace(uri: Uri): Promise<void> {
     const missingRequirements = async (workspaceFolder: WorkspaceFolder) =>
         !(await hasRequirementFiles(workspaceFolder));
 
-    const isNonGlobalPythonSelected = async (workspaceFolder: WorkspaceFolder) =>
-        !(await isGlobalPythonSelected(workspaceFolder));
+    const isNonGlobalPythonSelected = async (workspaceFolder: WorkspaceFolder) => {
+        await activatedEnvironmentLaunch?.waitForSelection();
+        return !(await isGlobalPythonSelected(workspaceFolder));
+    };
 
     // Skip showing the Create Environment prompt if one of the following is True:
     // 1. The workspace already has a ".venv" or ".conda" env
@@ -146,8 +151,17 @@ export function triggerCreateEnvironmentCheckNonBlocking(
     setTimeout(() => triggerCreateEnvironmentCheck(kind, uri, options).ignoreErrors(), 0);
 }
 
-export function registerCreateEnvironmentTriggers(disposables: Disposable[]): void {
+export function registerCreateEnvironmentTriggers(
+    disposables: Disposable[],
+    launch: IActivatedEnvironmentLaunch,
+): void {
+    activatedEnvironmentLaunch = launch;
     disposables.push(
+        new Disposable(() => {
+            if (activatedEnvironmentLaunch === launch) {
+                activatedEnvironmentLaunch = undefined;
+            }
+        }),
         registerCommand(Commands.Create_Environment_Check, (file: Resource) => {
             sendTelemetryEvent(EventName.ENVIRONMENT_CHECK_TRIGGER, undefined, { trigger: 'as-command' });
             triggerCreateEnvironmentCheckNonBlocking(CreateEnvironmentCheckKind.File, file, { force: true });

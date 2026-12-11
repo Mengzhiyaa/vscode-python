@@ -10,6 +10,7 @@ import { ConfigurationTarget, Uri, WorkspaceFolder } from 'vscode';
 import { IApplicationShell, IWorkspaceService } from '../../../client/common/application/types';
 import { ExecutionResult, IProcessService, IProcessServiceFactory } from '../../../client/common/process/types';
 import { Common } from '../../../client/common/utils/localize';
+import { createDeferred } from '../../../client/common/utils/async';
 import { IPythonPathUpdaterServiceManager } from '../../../client/interpreter/configuration/types';
 import { IInterpreterService } from '../../../client/interpreter/contracts';
 import { ActivatedEnvironmentLaunch } from '../../../client/interpreter/virtualEnvs/activatedEnvLaunch';
@@ -67,6 +68,34 @@ suite('Activated Env Launch', async () => {
                 delete process.env.VSCODE_CLI;
             }
             sinon.restore();
+        });
+
+        test('shares one pending write between startup and the environment creation check', async () => {
+            process.env.VIRTUAL_ENV = virtualEnvPrefix;
+            const write = createDeferred<void>();
+            pythonPathUpdaterService
+                .setup((updater) =>
+                    updater.updatePythonPath(virtualEnvPrefix, ConfigurationTarget.Global, 'load'),
+                )
+                .returns(() => write.promise)
+                .verifiable(TypeMoq.Times.once());
+            const launch = new ActivatedEnvironmentLaunch(
+                workspaceService.object,
+                appShell.object,
+                pythonPathUpdaterService.object,
+                interpreterService.object,
+                processServiceFactory.object,
+            );
+            const fastSelection = launch.selectIfLaunchedViaActivatedEnv(true);
+            const settled = sinon.spy();
+            const check = launch.waitForSelection().then(settled);
+
+            expect(await fastSelection).to.equal(virtualEnvPrefix);
+            sinon.assert.notCalled(settled);
+            write.resolve();
+            await check;
+            sinon.assert.calledOnce(settled);
+            pythonPathUpdaterService.verifyAll();
         });
 
         test('Updates interpreter path with the non-base conda prefix if activated', async () => {

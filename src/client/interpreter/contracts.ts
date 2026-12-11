@@ -143,4 +143,5 @@ export type WorkspacePythonPath = {
 export const IActivatedEnvironmentLaunch = Symbol('IActivatedEnvironmentLaunch');
 export interface IActivatedEnvironmentLaunch {
     selectIfLaunchedViaActivatedEnv(doNotBlockOnSelection?: boolean): Promise<string | undefined>;
+    waitForSelection(): Promise<void>;
 }

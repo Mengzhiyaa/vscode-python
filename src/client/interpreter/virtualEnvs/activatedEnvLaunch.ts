@@ -22,6 +22,10 @@ export class ActivatedEnvironmentLaunch implements IActivatedEnvironmentLaunch {
 
     private inMemorySelection: string | undefined;
 
+    private launchSelection: Promise<string | undefined> | undefined;
+
+    private selectionWritten: Promise<void> | undefined;
+
     constructor(
         @inject(IWorkspaceService) private readonly workspaceService: IWorkspaceService,
         @inject(IApplicationShell) private readonly appShell: IApplicationShell,
@@ -72,19 +76,27 @@ export class ActivatedEnvironmentLaunch implements IActivatedEnvironmentLaunch {
             return;
         }
         if (selection === prompts[0]) {
-            await this.setInterpeterInStorage(prefix);
+            this.selectionWritten = this.writeSelection(prefix);
+            await this.selectionWritten;
         }
     }
 
     public async selectIfLaunchedViaActivatedEnv(doNotBlockOnSelection = false): Promise<string | undefined> {
-        if (this.wasSelected) {
-            return this.inMemorySelection;
+        const prefix = this.wasSelected
+            ? this.inMemorySelection
+            : await (this.launchSelection ??= this.selectLaunchEnvironment());
+        if (!doNotBlockOnSelection && prefix) {
+            await this.selectionWritten;
         }
-        return this._selectIfLaunchedViaActivatedEnv(doNotBlockOnSelection);
+        return prefix;
     }
 
-    @cache(-1, true)
-    private async _selectIfLaunchedViaActivatedEnv(doNotBlockOnSelection = false): Promise<string | undefined> {
+    public async waitForSelection(): Promise<void> {
+        await this.selectIfLaunchedViaActivatedEnv(true);
+        await this.selectionWritten?.catch(traceError);
+    }
+
+    private async selectLaunchEnvironment(): Promise<string | undefined> {
         if (process.env.VSCODE_CLI !== '1') {
             // We only want to select the interpreter if VS Code was launched from the command line.
             traceLog("Skipping ActivatedEnv Detection:  process.env.VSCODE_CLI !== '1'");
@@ -103,17 +115,14 @@ export class ActivatedEnvironmentLaunch implements IActivatedEnvironmentLaunch {
                 prefix,
             )}', selecting it as the interpreter for workspace.`,
         );
-        if (doNotBlockOnSelection) {
-            this.setInterpeterInStorage(prefix).ignoreErrors();
-        } else {
-            await this.setInterpeterInStorage(prefix);
-            await sleep(1); // Yield control so config service can update itself.
-        }
-        this.inMemorySelection = undefined; // Once we have set the prefix in storage, clear the in memory selection.
+        this.selectionWritten = this.writeSelection(prefix).finally(() => {
+            this.inMemorySelection = undefined;
+        });
+        this.selectionWritten.ignoreErrors();
         return prefix;
     }
 
-    private async setInterpeterInStorage(prefix: string) {
+    private async writeSelection(prefix: string): Promise<void> {
         const { workspaceFolders } = this.workspaceService;
         if (!workspaceFolders || workspaceFolders.length === 0) {
             await this.pythonPathUpdaterService.updatePythonPath(prefix, ConfigurationTarget.Global, 'load');
@@ -125,6 +134,8 @@ export class ActivatedEnvironmentLaunch implements IActivatedEnvironmentLaunch {
                 workspaceFolders[0].uri,
             );
         }
+        // Yield so the configuration service can update its snapshot.
+        await sleep(1);
     }
 
     private async getPrefixOfSelectedActivatedEnv(): Promise<string | undefined> {

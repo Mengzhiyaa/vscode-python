@@ -11,6 +11,7 @@ import { Common, CreateEnv } from '../../../common/utils/localize';
 import { traceError, traceInfo, traceLog, traceVerbose } from '../../../logging';
 import { CreateEnvironmentOptionsInternal, CreateEnvironmentProgress } from '../types';
 import { pickWorkspaceFolder } from '../common/workspaceSelection';
+import { useWorkspacePath } from '../common/workspacePath';
 import { IInterpreterQuickPick } from '../../../interpreter/configuration/types';
 import { EnvironmentType, PythonEnvironment } from '../../info';
 import { MultiStepAction, MultiStepNode, withProgress } from '../../../common/vscodeApis/windowApis';
@@ -144,7 +145,7 @@ async function createVenv(
                         `Failed to create virtual environment with exitCode: ${proc?.exitCode}`,
                 );
             } else {
-                deferred.resolve(venvPath);
+                deferred.resolve(useWorkspacePath(venvPath, workspace.uri.fsPath));
             }
         },
     );

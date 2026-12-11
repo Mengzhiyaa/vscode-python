@@ -7,6 +7,7 @@ import { Commands, PVSC_EXTENSION_ID } from '../../../common/constants';
 import { traceError, traceInfo, traceLog } from '../../../logging';
 import { CreateEnvironmentProgress } from '../types';
 import { pickWorkspaceFolder } from '../common/workspaceSelection';
+import { useWorkspacePath } from '../common/workspacePath';
 import { execObservable } from '../../../common/process/rawProcessApis';
 import { createDeferred } from '../../../common/utils/async';
 import { getOSType, OSType } from '../../../common/utils/platform';
@@ -126,7 +127,7 @@ async function createCondaEnv(
                     progressAndTelemetry.getLastError() || `Conda env creation failed with exitCode: ${proc?.exitCode}`,
                 );
             } else {
-                deferred.resolve(condaEnvPath);
+                deferred.resolve(useWorkspacePath(condaEnvPath, workspace.uri.fsPath));
             }
         },
     );
