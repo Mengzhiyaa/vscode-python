@@ -28,13 +28,16 @@ function isBusyCreatingEnvironment(): boolean {
     return startedEventCount > 0;
 }
 
-function fireStartedEvent(options?: CreateEnvironmentOptions): void {
-    onCreateEnvironmentStartedEvent.fire({ options });
+export async function holdEnvironmentCreation<T>(operation: () => Promise<T>): Promise<T> {
     startedEventCount += 1;
+    try {
+        return await operation();
+    } finally {
+        startedEventCount -= 1;
+    }
 }
 
 function fireExitedEvent(result?: CreateEnvironmentResult, options?: CreateEnvironmentOptions, error?: Error): void {
-    startedEventCount -= 1;
     if (result) {
         onCreateEnvironmentExitedEvent.fire({ options, ...result });
     } else if (error) {
@@ -58,24 +61,26 @@ async function createEnvironment(
     provider: CreateEnvironmentProvider,
     options: CreateEnvironmentOptions & CreateEnvironmentOptionsInternal,
 ): Promise<CreateEnvironmentResult | undefined> {
-    let result: CreateEnvironmentResult | undefined;
-    let err: Error | undefined;
-    try {
-        fireStartedEvent(options);
-        result = await provider.createEnvironment(options);
-    } catch (ex) {
-        if (ex === QuickInputButtons.Back) {
-            traceVerbose('Create Env: User clicked back button during environment creation');
-            if (!options.showBackButton) {
-                return undefined;
+    return holdEnvironmentCreation(async () => {
+        let result: CreateEnvironmentResult | undefined;
+        let err: Error | undefined;
+        try {
+            onCreateEnvironmentStartedEvent.fire({ options });
+            result = await provider.createEnvironment(options);
+        } catch (ex) {
+            if (ex === QuickInputButtons.Back) {
+                traceVerbose('Create Env: User clicked back button during environment creation');
+                if (!options.showBackButton) {
+                    return undefined;
+                }
             }
+            err = ex as Error;
+            throw err;
+        } finally {
+            fireExitedEvent(result, options, err);
         }
-        err = ex as Error;
-        throw err;
-    } finally {
-        fireExitedEvent(result, options, err);
-    }
-    return result;
+        return result;
+    });
 }
 
 interface CreateEnvironmentProviderQuickPickItem extends QuickPickItem {
@@ -148,6 +153,9 @@ export async function handleCreateEnvironmentCommand(
     const envTypeStep = new MultiStepNode(
         undefined,
         async (context?: MultiStepAction) => {
+            if (context === MultiStepAction.Back && selectedProvider && selectedProvider.id === optionsWithDefaults.providerId) {
+                return MultiStepAction.Back;
+            }
             if (providers.length > 0) {
                 try {
                     selectedProvider = await showCreateEnvironmentQuickPick(providers, optionsWithDefaults);

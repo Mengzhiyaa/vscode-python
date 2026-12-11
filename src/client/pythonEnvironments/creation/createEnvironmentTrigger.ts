@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { Disposable, Uri, WorkspaceFolder } from 'vscode';
+import * as path from 'path';
+import { Disposable, l10n, Uri, WorkspaceFolder } from 'vscode';
 import {
     fileContainsInlineDependencies,
     hasKnownFiles,
@@ -11,7 +12,12 @@ import {
     isCreateEnvWorkspaceCheckNotRun,
     disableCreateEnvironmentTrigger,
 } from './common/createEnvTriggerUtils';
-import { getWorkspaceFolder } from '../../common/vscodeApis/workspaceApis';
+import {
+    getWorkspaceFolder,
+    getWorkspaceFolders,
+    isTrusted,
+    onDidChangeWorkspaceFolders,
+} from '../../common/vscodeApis/workspaceApis';
 import { traceError, traceInfo, traceVerbose } from '../../logging';
 import { hasPrefixCondaEnv, hasVenv } from './common/commonUtils';
 import { showInformationMessage } from '../../common/vscodeApis/windowApis';
@@ -22,6 +28,9 @@ import { Resource } from '../../common/types';
 import { IActivatedEnvironmentLaunch } from '../../interpreter/contracts';
 import { sendTelemetryEvent } from '../../telemetry';
 import { EventName } from '../../telemetry/constants';
+import { pathExists } from '../../common/platform/fs-paths';
+import { getUvProjectEnvironment, UvCreationProviderId } from './provider/uvCreationProvider';
+import { CreateEnvironmentOptionsInternal } from './types';
 
 export enum CreateEnvironmentCheckKind {
     /**
@@ -40,11 +49,57 @@ export interface CreateEnvironmentTriggerOptions {
 }
 
 let activatedEnvironmentLaunch: IActivatedEnvironmentLaunch | undefined;
+const uvRestorePrompts = new Set<string>();
+const offeredUvRestore = new Set<string>();
 
-async function createEnvironmentCheckForWorkspace(uri: Uri): Promise<void> {
+async function tryOfferUvRestore(workspace: WorkspaceFolder, force = false): Promise<boolean> {
+    const root = workspace.uri.fsPath;
+    if (!(await pathExists(path.join(root, 'uv.lock')))) {
+        return false;
+    }
+    const blocked = await Promise.all([
+        pathExists(path.join(root, 'pixi.lock')),
+        hasPrefixCondaEnv(workspace),
+        pathExists(path.join(getUvProjectEnvironment(workspace), 'pyvenv.cfg')),
+    ]);
+    if (blocked.some(Boolean) || uvRestorePrompts.has(root) || (!force && offeredUvRestore.has(root))) {
+        return true;
+    }
+
+    const restore = l10n.t('Restore Environment');
+    uvRestorePrompts.add(root);
+    offeredUvRestore.add(root);
+    try {
+        const selection = await showInformationMessage(
+            l10n.t('Restore the Python environment for {0} from uv.lock?', workspace.name),
+            restore,
+            Common.doNotShowAgain,
+        );
+        if (selection === restore) {
+            const options: CreateEnvironmentOptionsInternal = {
+                workspaceFolder: workspace,
+                providerId: UvCreationProviderId,
+                restoreUvLock: true,
+            };
+            await executeCommand(Commands.Create_Environment, options);
+        } else if (selection === Common.doNotShowAgain) {
+            disableCreateEnvironmentTrigger();
+        }
+    } catch (error) {
+        traceError('Could not restore the uv environment', error);
+    } finally {
+        uvRestorePrompts.delete(root);
+    }
+    return true;
+}
+
+async function createEnvironmentCheckForWorkspace(uri: Uri, force?: boolean): Promise<void> {
     const workspace = getWorkspaceFolder(uri);
     if (!workspace) {
         traceInfo(`CreateEnv Trigger - Workspace not found for ${uri.fsPath}`);
+        return;
+    }
+    if (isTrusted() === false || workspace.uri.scheme !== 'file' || (await tryOfferUvRestore(workspace, force))) {
         return;
     }
 
@@ -97,7 +152,7 @@ async function createEnvironmentCheckForWorkspace(uri: Uri): Promise<void> {
 
 function runOnceWorkspaceCheck(uri: Uri, options: CreateEnvironmentTriggerOptions = {}): Promise<void> {
     if (isCreateEnvWorkspaceCheckNotRun() || options?.force) {
-        return createEnvironmentCheckForWorkspace(uri);
+        return createEnvironmentCheckForWorkspace(uri, options.force);
     }
     sendTelemetryEvent(EventName.ENVIRONMENT_CHECK_RESULT, undefined, { result: 'already-ran' });
     traceVerbose('CreateEnv Trigger - skipping this because it was already run');
@@ -156,11 +211,31 @@ export function registerCreateEnvironmentTriggers(
     launch: IActivatedEnvironmentLaunch,
 ): void {
     activatedEnvironmentLaunch = launch;
+    const offerWorkspaceRestores = async (folders: readonly WorkspaceFolder[]) => {
+        if (isTrusted() === false) {
+            return;
+        }
+        for (const folder of folders) {
+            if (folder.uri.scheme === 'file' && shouldPromptToCreateEnv()) {
+                await tryOfferUvRestore(folder);
+            }
+        }
+    };
+    const onError = (error: unknown) => traceError('Could not check workspaces for uv environments', error);
+    const initialCheck = setTimeout(() => {
+        void offerWorkspaceRestores(getWorkspaceFolders() ?? []).catch(onError);
+    }, 0);
     disposables.push(
         new Disposable(() => {
+            clearTimeout(initialCheck);
             if (activatedEnvironmentLaunch === launch) {
                 activatedEnvironmentLaunch = undefined;
+                offeredUvRestore.clear();
             }
+        }),
+        onDidChangeWorkspaceFolders(({ added, removed }) => {
+            removed.forEach((folder) => offeredUvRestore.delete(folder.uri.fsPath));
+            void offerWorkspaceRestores(added).catch(onError);
         }),
         registerCommand(Commands.Create_Environment_Check, (file: Resource) => {
             sendTelemetryEvent(EventName.ENVIRONMENT_CHECK_TRIGGER, undefined, { trigger: 'as-command' });

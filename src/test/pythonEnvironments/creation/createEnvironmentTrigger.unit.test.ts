@@ -3,19 +3,26 @@
 
 import * as path from 'path';
 import * as sinon from 'sinon';
-import { Uri } from 'vscode';
+import { Disposable, Uri } from 'vscode';
 import * as triggerUtils from '../../../client/pythonEnvironments/creation/common/createEnvTriggerUtils';
 import * as commonUtils from '../../../client/pythonEnvironments/creation/common/commonUtils';
 import * as windowApis from '../../../client/common/vscodeApis/windowApis';
+import * as fsApi from '../../../client/common/platform/fs-paths';
+import { createDeferred } from '../../../client/common/utils/async';
 import { EXTENSION_ROOT_DIR_FOR_TESTS } from '../../constants';
 import {
     CreateEnvironmentCheckKind,
+    registerCreateEnvironmentTriggers,
     triggerCreateEnvironmentCheck,
 } from '../../../client/pythonEnvironments/creation/createEnvironmentTrigger';
 import * as workspaceApis from '../../../client/common/vscodeApis/workspaceApis';
 import * as commandApis from '../../../client/common/vscodeApis/commandApis';
 import { Commands } from '../../../client/common/constants';
 import { Common, CreateEnv } from '../../../client/common/utils/localize';
+import {
+    getUvProjectEnvironment,
+    UvCreationProviderId,
+} from '../../../client/pythonEnvironments/creation/provider/uvCreationProvider';
 
 suite('Create Environment Trigger', () => {
     let shouldPromptToCreateEnvStub: sinon.SinonStub;
@@ -109,6 +116,59 @@ suite('Create Environment Trigger', () => {
         sinon.assert.calledOnce(hasKnownFilesStub);
         sinon.assert.calledOnce(isGlobalPythonSelectedStub);
         sinon.assert.notCalled(showInformationMessageStub);
+    });
+
+    test('offers uv.lock restore independently of the current interpreter', async () => {
+        shouldPromptToCreateEnvStub.returns(true);
+        hasPrefixCondaEnvStub.resolves(false);
+        sinon.stub(fsApi, 'pathExists').callsFake(async (file) => file === path.join(workspace1.uri.fsPath, 'uv.lock'));
+        showInformationMessageStub.callsFake(async (_message, restore) => restore);
+
+        await triggerCreateEnvironmentCheck(CreateEnvironmentCheckKind.Workspace, workspace1.uri);
+
+        sinon.assert.notCalled(isGlobalPythonSelectedStub);
+        sinon.assert.calledOnceWithExactly(executeCommandStub, Commands.Create_Environment, {
+            workspaceFolder: workspace1,
+            providerId: UvCreationProviderId,
+            restoreUvLock: true,
+        });
+    });
+
+    test('does not offer uv.lock restore when its project environment exists', async () => {
+        shouldPromptToCreateEnvStub.returns(true);
+        hasPrefixCondaEnvStub.resolves(false);
+        const lock = path.join(workspace1.uri.fsPath, 'uv.lock');
+        const configuration = path.join(getUvProjectEnvironment(workspace1), 'pyvenv.cfg');
+        sinon.stub(fsApi, 'pathExists').callsFake(async (file) => file === lock || file === configuration);
+
+        await triggerCreateEnvironmentCheck(CreateEnvironmentCheckKind.Workspace, workspace1.uri, { force: true });
+
+        sinon.assert.notCalled(showInformationMessageStub);
+        sinon.assert.notCalled(executeCommandStub);
+    });
+
+    test('offers a locked project when environment creation triggers are registered', async () => {
+        const workspace = { ...workspace1, uri: Uri.joinPath(workspace1.uri, 'locked-project') };
+        const offered = createDeferred<void>();
+        const disposables: Disposable[] = [];
+        shouldPromptToCreateEnvStub.returns(true);
+        hasPrefixCondaEnvStub.resolves(false);
+        sinon.stub(workspaceApis, 'getWorkspaceFolders').returns([workspace]);
+        sinon.stub(workspaceApis, 'onDidChangeWorkspaceFolders').returns(new Disposable(() => undefined));
+        sinon.stub(commandApis, 'registerCommand').returns(new Disposable(() => undefined));
+        sinon.stub(fsApi, 'pathExists').callsFake(async (file) => file === path.join(workspace.uri.fsPath, 'uv.lock'));
+        showInformationMessageStub.callsFake(async () => offered.resolve());
+        try {
+            registerCreateEnvironmentTriggers(disposables, {
+                selectIfLaunchedViaActivatedEnv: async () => undefined,
+                waitForSelection: async () => undefined,
+            });
+            await offered.promise;
+            sinon.assert.calledOnce(showInformationMessageStub);
+            sinon.assert.notCalled(isGlobalPythonSelectedStub);
+        } finally {
+            disposables.forEach((entry) => entry.dispose());
+        }
     });
 
     test('Should not show prompt if there is a ".conda"', async () => {

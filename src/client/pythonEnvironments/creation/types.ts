@@ -13,4 +13,6 @@ export interface CreateEnvironmentOptionsInternal {
     workspaceFolder?: WorkspaceFolder;
     providerId?: string;
     interpreter?: string;
+    /** Restore the existing project lock with the uv provider. */
+    restoreUvLock?: boolean;
 }

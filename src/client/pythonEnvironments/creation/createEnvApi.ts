@@ -1,15 +1,17 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { ConfigurationTarget, Disposable, QuickInputButtons } from 'vscode';
+import { ConfigurationTarget, Disposable, l10n, QuickInputButtons, Uri } from 'vscode';
 import { Commands } from '../../common/constants';
 import { IDisposableRegistry, IPathUtils } from '../../common/types';
 import { executeCommand, registerCommand } from '../../common/vscodeApis/commandApis';
 import { IInterpreterQuickPick, IPythonPathUpdaterServiceManager } from '../../interpreter/configuration/types';
-import { getCreationEvents, handleCreateEnvironmentCommand } from './createEnvironment';
+import { getCreationEvents, handleCreateEnvironmentCommand, holdEnvironmentCreation } from './createEnvironment';
 import { condaCreationProvider } from './provider/condaCreationProvider';
 import { VenvCreationProvider, VenvCreationProviderId } from './provider/venvCreationProvider';
+import { UvCreationProvider, UvCreationProviderId } from './provider/uvCreationProvider';
 import { showInformationMessage } from '../../common/vscodeApis/windowApis';
+import { traceError } from '../../logging';
 import { CreateEnv } from '../../common/utils/localize';
 import {
     CreateEnvironmentProvider,
@@ -21,7 +23,7 @@ import {
 import { sendTelemetryEvent } from '../../telemetry';
 import { EventName } from '../../telemetry/constants';
 import { CreateEnvironmentOptionsInternal } from './types';
-import { useEnvExtension } from '../../envExt/api.internal';
+import { getEnvExtApi, useEnvExtension } from '../../envExt/api.internal';
 import { PythonEnvironment } from '../../envExt/types';
 
 class CreateEnvironmentProviders {
@@ -70,7 +72,7 @@ export function registerCreateEnvironmentFeatures(
             async (
                 options?: CreateEnvironmentOptions & CreateEnvironmentOptionsInternal,
             ): Promise<CreateEnvironmentResult | undefined> => {
-                if (useEnvExtension()) {
+                if (useEnvExtension() && options?.providerId !== UvCreationProviderId) {
                     try {
                         sendTelemetryEvent(EventName.ENVIRONMENT_CREATING, undefined, {
                             environmentType: undefined,
@@ -118,16 +120,30 @@ export function registerCreateEnvironmentFeatures(
         ),
         registerCreateEnvironmentProvider(new VenvCreationProvider(interpreterQuickPick)),
         registerCreateEnvironmentProvider(condaCreationProvider()),
-        onCreateEnvironmentExited(async (e: EnvironmentDidCreateEvent) => {
-            if (e.path && e.options?.selectEnvironment) {
+        registerCreateEnvironmentProvider(new UvCreationProvider()),
+        onCreateEnvironmentExited((e: EnvironmentDidCreateEvent) => {
+            const { path, workspaceFolder } = e;
+            if (!path || !e.options?.selectEnvironment) {
+                return;
+            }
+            const resource = workspaceFolder?.uri;
+            void holdEnvironmentCreation(async () => {
+                if (useEnvExtension()) {
+                    const api = await getEnvExtApi();
+                    const environment = await api.resolveEnvironment(Uri.file(path));
+                    if (!environment) {
+                        throw new Error(l10n.t('Could not resolve the created Python environment.'));
+                    }
+                    await api.setEnvironment(resource, environment);
+                }
                 await pythonPathUpdater.updatePythonPath(
-                    e.path,
+                    path,
                     ConfigurationTarget.WorkspaceFolder,
                     'ui',
-                    e.workspaceFolder?.uri,
+                    resource,
                 );
-                showInformationMessage(`${CreateEnv.informEnvCreation} ${pathUtils.getDisplayName(e.path)}`);
-            }
+                showInformationMessage(`${CreateEnv.informEnvCreation} ${pathUtils.getDisplayName(path)}`);
+            }).catch((error) => traceError('Failed to select the created environment', error));
         }),
     );
 }

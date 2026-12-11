@@ -8,12 +8,16 @@ import * as typemoq from 'typemoq';
 import { assert, use as chaiUse } from 'chai';
 import { ConfigurationTarget, Uri } from 'vscode';
 import { IDisposableRegistry, IPathUtils } from '../../../client/common/types';
+import { createDeferred } from '../../../client/common/utils/async';
 import * as commandApis from '../../../client/common/vscodeApis/commandApis';
 import {
     IInterpreterQuickPick,
     IPythonPathUpdaterServiceManager,
 } from '../../../client/interpreter/configuration/types';
-import { registerCreateEnvironmentFeatures } from '../../../client/pythonEnvironments/creation/createEnvApi';
+import {
+    isCreatingEnvironment,
+    registerCreateEnvironmentFeatures,
+} from '../../../client/pythonEnvironments/creation/createEnvApi';
 import * as windowApis from '../../../client/common/vscodeApis/windowApis';
 import { handleCreateEnvironmentCommand } from '../../../client/pythonEnvironments/creation/createEnvironment';
 import { CreateEnvironmentProvider } from '../../../client/pythonEnvironments/creation/proposed.createEnvApis';
@@ -56,6 +60,32 @@ suite('Create Environment APIs', () => {
     teardown(() => {
         disposables.forEach((d) => d.dispose());
         sinon.restore();
+    });
+
+    test('keeps the creation guard active while selecting the created interpreter', async () => {
+        const workspace = { uri: Uri.file('/workspace'), name: 'workspace', index: 0 };
+        const selection = createDeferred<void>();
+        const interpreter = '/workspace/.venv/bin/python';
+        interpreterPathService
+            .setup((service) => service.updatePythonPath(interpreter, ConfigurationTarget.WorkspaceFolder, 'ui', workspace.uri))
+            .returns(() => selection.promise);
+        const provider: CreateEnvironmentProvider = {
+            id: 'test:venv',
+            name: 'Test venv',
+            description: '',
+            tools: [],
+            createEnvironment: async () => ({ path: interpreter, workspaceFolder: workspace }),
+        };
+        try {
+            await handleCreateEnvironmentCommand([provider], { providerId: provider.id });
+            assert.isTrue(isCreatingEnvironment());
+            sinon.assert.notCalled(showInformationMessageStub);
+        } finally {
+            selection.resolve();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        assert.isFalse(isCreatingEnvironment());
+        sinon.assert.calledOnce(showInformationMessageStub);
     });
 
     [true, false].forEach((selectEnvironment) => {

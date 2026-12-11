@@ -4,6 +4,10 @@
 import * as os from 'os';
 import * as path from 'path';
 import { realpath, readFile } from 'fs/promises';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { CancellationError, CancellationToken } from 'vscode';
+import { traceVerbose } from '../../../logging';
 import { exec, isParentPath } from '../externalDependencies';
 
 interface UvInstallation {
@@ -42,6 +46,37 @@ export async function getLocatedUvCommand(): Promise<string> {
 
 export async function isUvInstalled(): Promise<boolean> {
     try { await getLocatedUvCommand(); return true; } catch { return false; }
+}
+
+const execUvFile = promisify(execFile);
+
+/** Run uv in the project so its configuration and Python preference apply. */
+export async function runUv(args: string[], cwd: string, token?: CancellationToken): Promise<string> {
+    const command = await getLocatedUvCommand();
+    const abort = new AbortController();
+    const cancellation = token?.onCancellationRequested(() => abort.abort());
+    try {
+        if (token?.isCancellationRequested) {
+            throw new CancellationError();
+        }
+        const { stdout, stderr } = await execUvFile(command, ['--color', 'never', ...args], {
+            cwd,
+            signal: abort.signal,
+            windowsHide: true,
+            maxBuffer: 8 * 1024 * 1024,
+        });
+        if (stderr.trim()) {
+            traceVerbose(stderr.trim());
+        }
+        return stdout;
+    } catch (error) {
+        if (token?.isCancellationRequested) {
+            throw new CancellationError();
+        }
+        throw error;
+    } finally {
+        cancellation?.dispose();
+    }
 }
 
 /** Recognizes uv-created venvs and installations in uv's managed Python directory. */

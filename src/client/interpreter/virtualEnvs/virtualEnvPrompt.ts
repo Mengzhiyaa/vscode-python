@@ -5,6 +5,7 @@ import { inject, injectable } from 'inversify';
 import { ConfigurationTarget, Disposable, Uri } from 'vscode';
 import { IExtensionActivationService } from '../../activation/types';
 import { IApplicationShell } from '../../common/application/types';
+import { arePathsSame } from '../../common/platform/fs-paths';
 import { IDisposableRegistry, IPersistentStateFactory } from '../../common/types';
 import { Common, Interpreters } from '../../common/utils/localize';
 import { traceDecoratorError, traceVerbose } from '../../logging';
@@ -50,7 +51,12 @@ export class VirtualEnvironmentPrompt implements IExtensionActivationService {
             return;
         }
         const currentInterpreter = await this.interpreterService.getActiveInterpreter(resource);
-        if (currentInterpreter?.id === interpreter.id) {
+        if (isCreatingEnvironment()) {
+            return;
+        }
+        if (currentInterpreter &&
+            ((currentInterpreter.id && currentInterpreter.id === interpreter.id) ||
+                arePathsSame(currentInterpreter.path, interpreter.path))) {
             traceVerbose('New environment has already been selected');
             return;
         }

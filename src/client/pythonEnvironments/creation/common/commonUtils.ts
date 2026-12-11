@@ -27,10 +27,13 @@ export async function hasVenv(workspaceFolder: WorkspaceFolder): Promise<boolean
 }
 
 export function getVenvExecutable(workspaceFolder: WorkspaceFolder): string {
-    if (isWindows()) {
-        return path.join(getVenvPath(workspaceFolder), 'Scripts', 'python.exe');
-    }
-    return path.join(getVenvPath(workspaceFolder), 'bin', 'python');
+    return getVenvPython(getVenvPath(workspaceFolder));
+}
+
+export function getVenvPython(environmentPath: string): string {
+    return isWindows()
+        ? path.join(environmentPath, 'Scripts', 'python.exe')
+        : path.join(environmentPath, 'bin', 'python');
 }
 
 export function getPrefixCondaEnvPath(workspaceFolder: WorkspaceFolder): string {
