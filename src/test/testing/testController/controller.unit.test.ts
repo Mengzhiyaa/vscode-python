@@ -13,7 +13,7 @@ import { PythonTestController } from '../../../client/testing/testController/con
 import { TestProjectRegistry } from '../../../client/testing/testController/common/testProjectRegistry';
 
 function createStubTestController(): TestController {
-    const disposable = { dispose: () => undefined };
+    const disposable = { dispose: sinon.spy() };
 
     const controller = ({
         items: {
@@ -57,7 +57,12 @@ suite('PythonTestController', () => {
                 sysPrefix: '/usr',
             } as any);
 
-        const workspaceService = options?.workspaceService ?? (({ workspaceFolders: [] } as unknown) as any);
+        const workspaceService = {
+            workspaceFolders: [],
+            onDidChangeConfiguration: () => new vscode.Disposable(() => undefined),
+            onDidChangeWorkspaceFolders: () => new vscode.Disposable(() => undefined),
+            ...options?.workspaceService,
+        };
         const configSettings = ({
             getSettings: sandbox.stub().returns({
                 testing: {
@@ -94,6 +99,32 @@ suite('PythonTestController', () => {
             envVarsService,
         );
     }
+
+    test('registers test profiles only while a workspace enables testing', () => {
+        const changeConfiguration = new vscode.EventEmitter<vscode.ConfigurationChangeEvent>();
+        const testController = createStubTestController();
+        sandbox.stub(vscode.tests, 'createTestController').returns(testController);
+        const workspace = { uri: vscode.Uri.file('/workspace'), name: 'workspace', index: 0 };
+        const controller = createController({
+            workspaceService: {
+                workspaceFolders: [workspace],
+                onDidChangeConfiguration: changeConfiguration.event,
+            },
+        });
+        const createProfile = testController.createRunProfile as sinon.SinonStub;
+        const testing = controller.configSettings.getSettings(workspace.uri).testing;
+        const event = { affectsConfiguration: (section: string) => section === 'python.testing' };
+
+        sinon.assert.notCalled(createProfile);
+        testing.pytestEnabled = true;
+        changeConfiguration.fire(event);
+        changeConfiguration.fire(event);
+        sinon.assert.callCount(createProfile, 3);
+        testing.pytestEnabled = false;
+        changeConfiguration.fire(event);
+        sinon.assert.callCount(createProfile.firstCall.returnValue.dispose, 3);
+        changeConfiguration.dispose();
+    });
 
     suite('getTestProvider', () => {
         test('returns unittest when enabled', () => {

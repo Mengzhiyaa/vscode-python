@@ -20,6 +20,7 @@ import {
     FileCoverageDetail,
     TestRun,
     MarkdownString,
+    Disposable,
 } from 'vscode';
 import { IExtensionSingleActivationService } from '../../activation/types';
 import { ICommandManager, IWorkspaceService } from '../../common/application/types';
@@ -76,6 +77,8 @@ export class PythonTestController implements ITestController, IExtensionSingleAc
     private currentDiscoveryTrigger?: DiscoveryTriggerKind;
 
     private readonly testController: TestController;
+
+    private runProfiles: Disposable | undefined;
 
     private readonly refreshData: IDelayedTrigger;
 
@@ -154,6 +157,43 @@ export class PythonTestController implements ITestController, IExtensionSingleAc
         this.envChangeRediscoverTrigger = envChangeRediscoverTrigger;
 
         this.disposables.push(
+            { dispose: () => this.runProfiles?.dispose() },
+            this.workspaceService.onDidChangeConfiguration((event) => {
+                if (event.affectsConfiguration('python.testing')) {
+                    this.updateRunProfiles();
+                }
+            }),
+            this.workspaceService.onDidChangeWorkspaceFolders(() => this.updateRunProfiles()),
+        );
+        this.updateRunProfiles();
+
+        this.testController.resolveHandler = this.resolveChildren.bind(this);
+        this.testController.refreshHandler = (token: CancellationToken) => {
+            this.disposables.push(
+                token.onCancellationRequested(() => {
+                    traceVerbose('Testing: Stop refreshing triggered');
+                    sendTelemetryEvent(EventName.UNITTEST_DISCOVERING_STOP);
+                    this.stopRefreshing();
+                }),
+            );
+
+            traceVerbose('Testing: Manually triggered test refresh');
+            this.sendTriggerTelemetry(constants.CommandSource.commandPalette);
+            return this.refreshTestData(undefined, { forceRefresh: true });
+        };
+    }
+
+    private updateRunProfiles(): void {
+        const enabled = (this.workspaceService.workspaceFolders ?? []).some(({ uri }) => {
+            const { pytestEnabled, unittestEnabled } = this.configSettings.getSettings(uri).testing;
+            return pytestEnabled || unittestEnabled;
+        });
+        if (!enabled) {
+            this.runProfiles?.dispose();
+            this.runProfiles = undefined;
+            return;
+        }
+        this.runProfiles ??= Disposable.from(
             this.testController.createRunProfile(
                 'Run Tests',
                 TestRunProfileKind.Run,
@@ -177,20 +217,6 @@ export class PythonTestController implements ITestController, IExtensionSingleAc
             ),
         );
 
-        this.testController.resolveHandler = this.resolveChildren.bind(this);
-        this.testController.refreshHandler = (token: CancellationToken) => {
-            this.disposables.push(
-                token.onCancellationRequested(() => {
-                    traceVerbose('Testing: Stop refreshing triggered');
-                    sendTelemetryEvent(EventName.UNITTEST_DISCOVERING_STOP);
-                    this.stopRefreshing();
-                }),
-            );
-
-            traceVerbose('Testing: Manually triggered test refresh');
-            this.sendTriggerTelemetry(constants.CommandSource.commandPalette);
-            return this.refreshTestData(undefined, { forceRefresh: true });
-        };
     }
 
     /**
