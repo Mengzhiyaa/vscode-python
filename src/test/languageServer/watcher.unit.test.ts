@@ -758,6 +758,10 @@ suite('Language server watcher', () => {
             assert.ok(startLanguageServerStub.calledTwice === multiLS);
             assert.ok(startLanguageServerStub.calledOnce === !multiLS);
             assert.ok(getActiveInterpreterStub.calledTwice);
+            assert.strictEqual(
+                getActiveInterpreterStub.firstCall.args[1].waitForResolution,
+                languageServer === LanguageServerType.Jedi,
+            );
             assert.ok(stopLanguageServerStub.notCalled);
         });
 

@@ -17,6 +17,7 @@ const KIND_NAMES: [PythonEnvKind, string][] = [
     [PythonEnvKind.Pixi, 'pixi'],
     [PythonEnvKind.Custom, 'customGlobal'],
     [PythonEnvKind.OtherGlobal, 'otherGlobal'],
+    [PythonEnvKind.Uv, 'uv'],
     [PythonEnvKind.Venv, 'venv'],
     [PythonEnvKind.VirtualEnv, 'virtualenv'],
     [PythonEnvKind.VirtualEnvWrapper, 'virtualenvWrapper'],

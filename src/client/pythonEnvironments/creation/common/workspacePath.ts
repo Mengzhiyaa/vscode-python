@@ -10,7 +10,8 @@ export function useWorkspacePath(envPath: string | undefined, workspacePath: str
         return undefined;
     }
     try {
-        const physicalWorkspace = realpathSync(workspacePath);
+        // Match the OS-resolved cwd, including Windows junctions under an 8.3 short path.
+        const physicalWorkspace = realpathSync.native(workspacePath);
         if (physicalWorkspace === workspacePath) {
             return envPath;
         }

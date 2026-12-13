@@ -77,6 +77,8 @@ export interface GetActiveInterpreterOptions {
      * Resolve the exact resource without using workspace-scoped in-flight or last-known state.
      */
     exactResource?: boolean;
+    /** Wait for discovery when a caller needs a resolved interpreter to start. */
+    waitForResolution?: boolean;
 }
 
 export interface InterpreterChangeEvent {

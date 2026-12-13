@@ -100,9 +100,7 @@ suite('Terminal Environment Variable Collection Service', () => {
             })
             .thenResolve();
         environmentActivationService = mock<IEnvironmentActivationService>();
-        when(environmentActivationService.getProcessEnvironmentVariables(anything(), anything())).thenResolve(
-            process.env,
-        );
+        when(environmentActivationService.getProcessEnvironmentVariables(anything(), anything())).thenResolve({});
         configService = mock<IConfigurationService>();
         when(configService.getSettings(anything())).thenReturn(({
             terminal: { activateEnvironment: true },
@@ -189,7 +187,7 @@ suite('Terminal Environment Variable Collection Service', () => {
     });
 
     test('If activated variables are returned for custom shell, apply it correctly to the collection', async () => {
-        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda' };
         when(
             environmentActivationService.getActivatedEnvironmentVariables(
                 anything(),
@@ -215,7 +213,6 @@ suite('Terminal Environment Variable Collection Service', () => {
         }
         const envVars: NodeJS.ProcessEnv = {
             CONDA_PREFIX: 'prefix/to/conda',
-            ...process.env,
             PS1: '(envName) extra prompt', // Should not use this
         };
         when(
@@ -244,7 +241,6 @@ suite('Terminal Environment Variable Collection Service', () => {
         when(platform.osType).thenReturn(OSType.Linux);
         const envVars: NodeJS.ProcessEnv = {
             VIRTUAL_BIN: 'prefix/to/conda',
-            ...process.env,
             VIRTUAL_ENV_DISABLE_PROMPT: '1',
         };
         when(
@@ -269,7 +265,6 @@ suite('Terminal Environment Variable Collection Service', () => {
         when(platform.osType).thenReturn(OSType.Linux);
         const envVars: NodeJS.ProcessEnv = {
             VIRTUAL_BIN: 'prefix/to/conda',
-            ...process.env,
         };
         when(
             environmentActivationService.getActivatedEnvironmentVariables(anything(), undefined, undefined, 'bash'),
@@ -293,7 +288,6 @@ suite('Terminal Environment Variable Collection Service', () => {
         when(platform.osType).thenReturn(OSType.Linux);
         const envVars: NodeJS.ProcessEnv = {
             CONDA_PREFIX: 'prefix/to/conda',
-            ...process.env,
             CONDA_PROMPT_MODIFIER: '(envName)',
         };
         when(
@@ -457,7 +451,7 @@ suite('Terminal Environment Variable Collection Service', () => {
     });
 
     test('Verify envs are not applied if env activation is disabled', async () => {
-        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda' };
         when(
             environmentActivationService.getActivatedEnvironmentVariables(
                 anything(),
@@ -482,7 +476,7 @@ suite('Terminal Environment Variable Collection Service', () => {
     });
 
     test('Verify correct options are used when applying envs and setting description', async () => {
-        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda' };
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
             uri: Uri.file('workspacePath'),
@@ -509,7 +503,7 @@ suite('Terminal Environment Variable Collection Service', () => {
 
     test('Correct track that prompt was set for non-Windows bash where PS1 is set', async () => {
         when(platform.osType).thenReturn(OSType.Linux);
-        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', PS1: '(.venv)', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', PS1: '(.venv)' };
         const ps1Shell = 'bash';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -537,7 +531,7 @@ suite('Terminal Environment Variable Collection Service', () => {
         reset(shellIntegrationService);
         when(shellIntegrationService.isWorking()).thenResolve(false);
         when(platform.osType).thenReturn(OSType.Linux);
-        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', PS1: '(.venv)', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', PS1: '(.venv)' };
         const ps1Shell = 'bash';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -563,7 +557,7 @@ suite('Terminal Environment Variable Collection Service', () => {
 
     test('Correct track that prompt was set for non-Windows where PS1 is not set but should be set', async () => {
         when(platform.osType).thenReturn(OSType.Linux);
-        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda' };
         const ps1Shell = 'zsh';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -593,7 +587,6 @@ suite('Terminal Environment Variable Collection Service', () => {
         when(platform.osType).thenReturn(OSType.Linux);
         const envVars: NodeJS.ProcessEnv = {
             CONDA_PREFIX: 'prefix/to/conda',
-            ...process.env,
             CONDA_PROMPT_MODIFIER: '(base)',
         };
         const ps1Shell = 'zsh';
@@ -623,7 +616,7 @@ suite('Terminal Environment Variable Collection Service', () => {
 
     test('Correct track that prompt was not set for non-Windows fish where PS1 is not set', async () => {
         when(platform.osType).thenReturn(OSType.Linux);
-        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { CONDA_PREFIX: 'prefix/to/conda' };
         const ps1Shell = 'fish';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -676,7 +669,7 @@ suite('Terminal Environment Variable Collection Service', () => {
 
     test('Correct track that prompt was set for Windows when not using powershell', async () => {
         when(platform.osType).thenReturn(OSType.Windows);
-        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv' };
         const windowsShell = 'cmd';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -702,7 +695,7 @@ suite('Terminal Environment Variable Collection Service', () => {
 
     test('Correct track that prompt was not set for Windows when using powershell', async () => {
         when(platform.osType).thenReturn(OSType.Linux);
-        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv', ...process.env };
+        const envVars: NodeJS.ProcessEnv = { VIRTUAL_ENV: 'prefix/to/venv' };
         const windowsShell = 'powershell';
         const resource = Uri.file('a');
         const workspaceFolder: WorkspaceFolder = {
@@ -735,7 +728,7 @@ suite('Terminal Environment Variable Collection Service', () => {
                 customShell,
             ),
         ).thenResolve(undefined);
-        const envVars = { CONDA_PREFIX: 'prefix/to/conda', ...process.env };
+        const envVars = { CONDA_PREFIX: 'prefix/to/conda' };
         when(
             environmentActivationService.getActivatedEnvironmentVariables(
                 anything(),

@@ -23,6 +23,7 @@ import {
     IPersistentStateFactory,
     IPythonSettings,
 } from '../../client/common/types';
+import { createDeferred } from '../../client/common/utils/async';
 import { noop } from '../../client/common/utils/misc';
 import {
     IInterpreterAutoSelectionService,
@@ -38,6 +39,7 @@ import {
 import { InterpreterService } from '../../client/interpreter/interpreterService';
 import { ServiceContainer } from '../../client/ioc/container';
 import { ServiceManager } from '../../client/ioc/serviceManager';
+import { PythonEnvironment } from '../../client/pythonEnvironments/info';
 import { PYTHON_PATH } from '../common';
 import { MockAutoSelectionService } from '../mocks/autoSelector';
 import * as proposedApi from '../../client/environmentApi';
@@ -319,16 +321,15 @@ suite('Interpreters service', () => {
     test('If stored setting is equal to current interpreter path setting, do not refresh the interpreter display', async () => {
         const service = new InterpreterService(serviceContainer, pyenvs.object);
         const resource = Uri.parse('a');
-        service._pythonPathSetting = 'setting';
+        workspace.setup((w) => w.getWorkspaceFolderIdentifier(resource)).returns(() => 'key');
         configService.reset();
         configService.setup((c) => c.getSettings(resource)).returns(() => ({ pythonPath: 'setting' } as any));
-        interpreterDisplay
-            .setup((i) => i.refresh())
-            .returns(() => Promise.resolve())
-            .verifiable(TypeMoq.Times.never());
+        const refresh = sinon.stub().resolves();
+        interpreterDisplay.setup((i) => i.refresh()).returns(refresh);
         await service._onConfigChanged(resource);
-        interpreterDisplay.verifyAll();
-        expect(reportActiveInterpreterChangedStub.notCalled).to.be.equal(true);
+        await service._onConfigChanged(resource);
+        sinon.assert.calledOnce(refresh);
+        sinon.assert.calledOnce(reportActiveInterpreterChangedStub);
     });
 
     suite('getActiveInterpreter (non-blocking)', () => {
@@ -395,6 +396,18 @@ suite('Interpreters service', () => {
 
             expect(Date.now() - start).to.be.lessThan(900);
             expect(result).to.equal(undefined);
+        });
+
+        test('Jedi can await the same cold resolution after the short lookup times out', async () => {
+            const env = { path: pythonPath } as PythonEnvironment;
+            const discovery = createDeferred<PythonEnvironment>();
+            pyenvs.setup((p) => p.getInterpreterDetails(pythonPath)).returns(() => discovery.promise);
+            const service = new InterpreterService(serviceContainer, pyenvs.object);
+            const lookup = service.getActiveInterpreter(undefined, { waitForResolution: true });
+            expect(await service.getActiveInterpreter(undefined)).to.equal(undefined);
+            discovery.resolve(env);
+            expect(await lookup).to.equal(env);
+            pyenvs.verify((p) => p.getInterpreterDetails(pythonPath), TypeMoq.Times.once());
         });
 
         test('Background resolution still populates the cache after a timeout', async () => {

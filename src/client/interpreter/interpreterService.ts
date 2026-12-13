@@ -54,9 +54,7 @@ import { getActiveInterpreterLegacy } from '../envExt/api.legacy';
 
 type StoredPythonEnvironment = PythonEnvironment & { store?: boolean };
 
-// Upper bound on how long `getActiveInterpreter` may block its caller. Resolving the active
-// interpreter can wait on a full environment refresh (especially with the environments
-// extension enabled), which would otherwise delay language server startup.
+// Default time budget for callers that can use a cached interpreter while discovery runs.
 const GET_ACTIVE_INTERPRETER_TIMEOUT_MS = 100;
 const ACTIVE_INTERPRETER_TIMED_OUT = Symbol('activeInterpreterTimedOut');
 
@@ -302,12 +300,11 @@ export class InterpreterService implements Disposable, IInterpreterService {
             this.inFlightActiveInterpreter.set(key, resolution);
         }
 
-        // Don't block callers (notably language server startup) on a potentially slow
-        // environment discovery/refresh. If resolution doesn't complete promptly, return the
-        // last-known interpreter (or undefined on a cold start). The resolution promise is not
-        // abandoned, so listeners are still notified of the real value once it becomes available:
-        // the env-extension path reports via the environments API (see getActiveInterpreterLegacy),
-        // and the native path reports via `_onConfigChanged` once auto-selection completes.
+        if (options?.waitForResolution) {
+            return resolution;
+        }
+
+        // A timed-out lookup still populates the cache when discovery finishes.
         const result = await Promise.race([
             resolution,
             sleep(GET_ACTIVE_INTERPRETER_TIMEOUT_MS).then(() => ACTIVE_INTERPRETER_TIMED_OUT),

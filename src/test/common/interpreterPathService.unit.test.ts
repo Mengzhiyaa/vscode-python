@@ -27,12 +27,14 @@ import { createDeferred, sleep } from '../../client/common/utils/async';
 suite('Interpreter Path Service', async () => {
     let interpreterPathService: InterpreterPathService;
     let persistentStateFactory: TypeMoq.IMock<IPersistentStateFactory>;
+    let globalState: TypeMoq.IMock<IPersistentState<string | undefined>>;
     let workspaceService: TypeMoq.IMock<IWorkspaceService>;
     let appEnvironment: TypeMoq.IMock<IApplicationEnvironment>;
     const resource = Uri.parse('a');
     const resourceOutsideOfWorkspace = Uri.parse('b');
     const interpreterPath = 'path/to/interpreter';
     const fs = FileSystemPaths.withDefaults();
+
     setup(() => {
         const event = TypeMoq.Mock.ofType<Event<ConfigurationChangeEvent>>();
         workspaceService = TypeMoq.Mock.ofType<IWorkspaceService>();
@@ -47,6 +49,11 @@ suite('Interpreter Path Service', async () => {
             }));
         workspaceService.setup((w) => w.getWorkspaceFolder(resourceOutsideOfWorkspace)).returns(() => undefined);
         persistentStateFactory = TypeMoq.Mock.ofType<IPersistentStateFactory>();
+        globalState = TypeMoq.Mock.ofType<IPersistentState<string | undefined>>();
+        globalState.setup((s) => s.value).returns(() => undefined);
+        persistentStateFactory
+            .setup((p) => p.createGlobalPersistentState<string | undefined>('GLOBAL_INTERPRETER_PATH', undefined))
+            .returns(() => globalState.object);
         workspaceService.setup((w) => w.onDidChangeConfiguration).returns(() => event.object);
         interpreterPathService = new InterpreterPathService(
             persistentStateFactory.object,
@@ -60,46 +67,33 @@ suite('Interpreter Path Service', async () => {
         sinon.restore();
     });
 
-    test('Global settings are not updated if stored value is same as new value', async () => {
-        const workspaceConfig = TypeMoq.Mock.ofType<WorkspaceConfiguration>();
-        workspaceService.setup((w) => w.getConfiguration('python')).returns(() => workspaceConfig.object);
-        workspaceConfig
-            .setup((w) => w.inspect<string>('defaultInterpreterPath'))
-            .returns(
-                () =>
-                    ({
-                        globalValue: interpreterPath,
-                    } as any),
-            );
-        workspaceConfig
-            .setup((w) => w.update('defaultInterpreterPath', interpreterPath, true))
-            .returns(() => Promise.resolve())
-            .verifiable(TypeMoq.Times.never());
-
+    test('Global path is not rewritten when unchanged', async () => {
+        globalState.reset();
+        globalState.setup((s) => s.value).returns(() => interpreterPath);
         await interpreterPathService.update(resource, ConfigurationTarget.Global, interpreterPath);
-
-        workspaceConfig.verifyAll();
+        globalState.verify((s) => s.updateValue(TypeMoq.It.isAny()), TypeMoq.Times.never());
     });
 
-    test('Global settings are correctly updated otherwise', async () => {
-        const workspaceConfig = TypeMoq.Mock.ofType<WorkspaceConfiguration>();
-        workspaceService.setup((w) => w.getConfiguration('python')).returns(() => workspaceConfig.object);
-        workspaceConfig
-            .setup((w) => w.inspect<string>('defaultInterpreterPath'))
-            .returns(
-                () =>
-                    ({
-                        globalValue: 'storedValue',
-                    } as any),
-            );
-        workspaceConfig
-            .setup((w) => w.update('defaultInterpreterPath', interpreterPath, true))
-            .returns(() => Promise.resolve())
-            .verifiable(TypeMoq.Times.once());
-
+    test('A changed global path is stored internally without editing user settings', async () => {
+        const config = TypeMoq.Mock.ofType<WorkspaceConfiguration>();
+        workspaceService.setup((w) => w.getConfiguration('python')).returns(() => config.object);
+        globalState.setup((s) => s.updateValue(interpreterPath)).returns(() => Promise.resolve());
         await interpreterPathService.update(resource, ConfigurationTarget.Global, interpreterPath);
+        globalState.verify((s) => s.updateValue(interpreterPath), TypeMoq.Times.once());
+        config.verify((c) => c.update('defaultInterpreterPath', interpreterPath, true), TypeMoq.Times.never());
+    });
 
-        workspaceConfig.verifyAll();
+    test('Session synchronization stores the path without requesting a new session', async () => {
+        const changed = sinon.spy();
+        const subscription = interpreterPathService.onDidChange(changed);
+        const options = { startSession: false, source: 'session-sync' };
+        globalState.setup((s) => s.updateValue(interpreterPath)).returns(() => Promise.resolve());
+
+        await interpreterPathService.update(resource, ConfigurationTarget.Global, interpreterPath, options);
+
+        subscription.dispose();
+        globalState.verify((s) => s.updateValue(interpreterPath), TypeMoq.Times.once());
+        sinon.assert.calledOnceWithExactly(changed, { uri: undefined, configTarget: ConfigurationTarget.Global, ...options });
     });
 
     test('Workspace settings are not updated if stored value is same as new value', async () => {
@@ -156,7 +150,14 @@ suite('Interpreter Path Service', async () => {
         const _didChangeInterpreterEmitter = TypeMoq.Mock.ofType<EventEmitter<InterpreterConfigurationScope>>();
         interpreterPathService._didChangeInterpreterEmitter = _didChangeInterpreterEmitter.object;
         _didChangeInterpreterEmitter
-            .setup((emitter) => emitter.fire({ uri: resource, configTarget: ConfigurationTarget.Workspace }))
+            .setup((emitter) =>
+                emitter.fire({
+                    uri: resource,
+                    configTarget: ConfigurationTarget.Workspace,
+                    startSession: true,
+                    source: 'interpreter-path-update',
+                }),
+            )
             .returns(() => undefined)
             .verifiable(TypeMoq.Times.once());
 
@@ -221,7 +222,14 @@ suite('Interpreter Path Service', async () => {
         const _didChangeInterpreterEmitter = TypeMoq.Mock.ofType<EventEmitter<InterpreterConfigurationScope>>();
         interpreterPathService._didChangeInterpreterEmitter = _didChangeInterpreterEmitter.object;
         _didChangeInterpreterEmitter
-            .setup((emitter) => emitter.fire({ uri: resource, configTarget: ConfigurationTarget.WorkspaceFolder }))
+            .setup((emitter) =>
+                emitter.fire({
+                    uri: resource,
+                    configTarget: ConfigurationTarget.WorkspaceFolder,
+                    startSession: true,
+                    source: 'interpreter-path-update',
+                }),
+            )
             .returns(() => undefined)
             .verifiable(TypeMoq.Times.once());
 
@@ -281,12 +289,7 @@ suite('Interpreter Path Service', async () => {
                         globalValue: 'default/path/to/interpreter',
                     } as any),
             );
-        const persistentState = TypeMoq.Mock.ofType<IPersistentState<string | undefined>>();
         workspaceService.setup((w) => w.workspaceFolders).returns(() => undefined);
-        persistentStateFactory
-            .setup((p) => p.createGlobalPersistentState<string | undefined>(TypeMoq.It.isAny(), TypeMoq.It.isAny()))
-            .returns(() => persistentState.object)
-            .verifiable(TypeMoq.Times.never());
 
         const settings = interpreterPathService.inspect(resourceOutsideOfWorkspace);
         assert.deepEqual(settings, {
@@ -295,7 +298,10 @@ suite('Interpreter Path Service', async () => {
             workspaceValue: undefined,
         });
 
-        persistentStateFactory.verifyAll();
+        persistentStateFactory.verify(
+            (p) => p.createGlobalPersistentState<string | undefined>(TypeMoq.It.isAny(), undefined),
+            TypeMoq.Times.once(),
+        );
     });
 
     test('Inspecting settings returns as expected if a folder is directly opened', async () => {
@@ -464,7 +470,14 @@ suite('Interpreter Path Service', async () => {
             .verifiable(TypeMoq.Times.once());
         interpreterPathService._didChangeInterpreterEmitter = _didChangeInterpreterEmitter.object;
         _didChangeInterpreterEmitter
-            .setup((emitter) => emitter.fire({ uri: undefined, configTarget: ConfigurationTarget.Global }))
+            .setup((emitter) =>
+                emitter.fire({
+                    uri: undefined,
+                    configTarget: ConfigurationTarget.Global,
+                    startSession: true,
+                    source: 'config-change',
+                }),
+            )
             .returns(() => undefined)
             .verifiable(TypeMoq.Times.once());
         await interpreterPathService.onDidChangeConfiguration(event.object);

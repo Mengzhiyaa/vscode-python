@@ -17,14 +17,14 @@ export class JediLanguageClientFactory implements ILanguageClientFactory {
 
     public async createLanguageClient(
         resource: Resource,
-        _interpreter: PythonEnvironment | undefined,
+        interpreter: PythonEnvironment | undefined,
         clientOptions: LanguageClientOptions,
     ): Promise<LanguageClient> {
         // Just run the language server using a module
         const lsScriptPath = path.join(EXTENSION_ROOT_DIR, 'python_files', 'run-jedi-language-server.py');
-        const interpreter = await this.interpreterService.getActiveInterpreter(resource);
+        const selected = interpreter ?? (await this.interpreterService.getActiveInterpreter(resource));
         const serverOptions: ServerOptions = {
-            command: interpreter ? interpreter.path : 'python',
+            command: selected?.path ?? 'python',
             args: [lsScriptPath],
         };
 

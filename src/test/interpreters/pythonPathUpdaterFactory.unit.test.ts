@@ -40,7 +40,7 @@ suite('Python Path Settings Updater', () => {
                     return { globalValue: pythonPath };
                 });
             interpreterPathService
-                .setup((i) => i.update(undefined, ConfigurationTarget.Global, pythonPath))
+                .setup((i) => i.update(undefined, ConfigurationTarget.Global, pythonPath, undefined))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.never());
 
@@ -53,7 +53,7 @@ suite('Python Path Settings Updater', () => {
             interpreterPathService.setup((i) => i.inspect(undefined)).returns(() => ({}));
 
             interpreterPathService
-                .setup((i) => i.update(undefined, ConfigurationTarget.Global, pythonPath))
+                .setup((i) => i.update(undefined, ConfigurationTarget.Global, pythonPath, undefined))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.once());
             const updater = updaterServiceFactory.getGlobalPythonPathConfigurationService();
@@ -74,7 +74,7 @@ suite('Python Path Settings Updater', () => {
                     workspaceFolderValue: pythonPath,
                 }));
             interpreterPathService
-                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.WorkspaceFolder, pythonPath))
+                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.WorkspaceFolder, pythonPath, undefined))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.never());
             const updater = updaterServiceFactory.getWorkspaceFolderPythonPathConfigurationService(workspaceFolder);
@@ -87,7 +87,7 @@ suite('Python Path Settings Updater', () => {
             const pythonPath = `xWorkspaceFolderPythonPath${new Date().getMilliseconds()}`;
             interpreterPathService.setup((i) => i.inspect(workspaceFolder)).returns(() => ({}));
             interpreterPathService
-                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.WorkspaceFolder, pythonPath))
+                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.WorkspaceFolder, pythonPath, undefined))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.once());
 
@@ -106,7 +106,7 @@ suite('Python Path Settings Updater', () => {
                 .setup((i) => i.inspect(workspaceFolder))
                 .returns(() => ({ workspaceValue: pythonPath }));
             interpreterPathService
-                .setup((i) => i.update(TypeMoq.It.isAny(), TypeMoq.It.isAny(), TypeMoq.It.isAny()))
+                .setup((i) => i.update(TypeMoq.It.isAny(), TypeMoq.It.isAny(), TypeMoq.It.isAny(), TypeMoq.It.isAny()))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.never());
 
@@ -121,7 +121,7 @@ suite('Python Path Settings Updater', () => {
 
             interpreterPathService.setup((i) => i.inspect(workspaceFolder)).returns(() => ({}));
             interpreterPathService
-                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.Workspace, pythonPath))
+                .setup((i) => i.update(workspaceFolder, ConfigurationTarget.Workspace, pythonPath, undefined))
                 .returns(() => Promise.resolve())
                 .verifiable(TypeMoq.Times.once());
 

@@ -111,6 +111,17 @@ The extension is available in multiple languages: `de`, `en`, `es`, `fa`, `fr`, 
 - The CI prerelease is recreated from the fixed `ci-latest` tag on each `main` push so it stays at the top of the Releases page and always carries the newest CI VSIX files.
 - `.github/workflows/release.yml` still handles tagged release packaging and release publication.
 
+### Testing with Supervisor
+
+Extension host and smoke tests in CI check out [Supervisor's dev branch](https://github.com/Mengzhiyaa/vscode-supervisor/tree/dev), verify its API declarations, and build a VSIX for the runner. The test launcher installs it into the isolated VS Code test profile. Python declares `mengzhiya.vscode-supervisor` as a separate extension dependency.
+
+Local tests load Supervisor from `../vscode-supervisor` by default. Set `CODE_SUPERVISOR_PATH` to use another source checkout. To reproduce the CI installation, use a disposable Supervisor checkout because the packaging script runs `npm ci` and replaces the host binary.
+
+```sh
+bash build/ci/package-supervisor.sh ../supervisor-test
+CODE_SUPERVISOR_VSIX=../supervisor-test/supervisor.vsix npm run testSingleWorkspace
+```
+
 ### Upgrading the APK Python kernel
 
 Using the Node.js version in `.nvmrc`, run:

@@ -5,7 +5,7 @@ import * as path from 'path';
 import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
 import { JUPYTER_EXTENSION_ID, PYLANCE_EXTENSION_ID } from '../client/common/constants';
 import { EXTENSION_ROOT_DIR_FOR_TESTS } from './constants';
-import { getSupervisorExtensionDevelopmentPath } from './utils/supervisor';
+import { prepareExtensionDevelopmentPaths } from './utils/supervisor';
 import { getChannel } from './utils/vscode';
 import { TestOptions } from '@vscode/test-electron/out/runTest';
 
@@ -26,13 +26,6 @@ process.env.VSC_PYTHON_CI_TEST = '1';
 const workspacePath = process.env.CODE_TESTS_WORKSPACE
     ? process.env.CODE_TESTS_WORKSPACE
     : path.join(__dirname, '..', '..', 'src', 'test');
-
-function getExtensionDevelopmentPath(): string[] {
-    const pythonExtensionPath = process.env.CODE_EXTENSIONS_PATH
-        ? process.env.CODE_EXTENSIONS_PATH
-        : EXTENSION_ROOT_DIR_FOR_TESTS;
-    return [pythonExtensionPath, getSupervisorExtensionDevelopmentPath()];
-}
 
 /**
  * Smoke tests & tests running in VSCode require Jupyter extension to be installed.
@@ -98,7 +91,10 @@ async function start() {
     console.log(`Starting vscode ${channel} with args ${launchArgs.join(' ')}`);
     const options: TestOptions = {
         vscodeExecutablePath,
-        extensionDevelopmentPath: getExtensionDevelopmentPath(),
+        extensionDevelopmentPath: prepareExtensionDevelopmentPaths(
+            vscodeExecutablePath,
+            process.env.CODE_EXTENSIONS_PATH || EXTENSION_ROOT_DIR_FOR_TESTS,
+        ),
         extensionTestsPath: path.join(EXTENSION_ROOT_DIR_FOR_TESTS, 'out', 'test'),
         launchArgs,
         version: channel,

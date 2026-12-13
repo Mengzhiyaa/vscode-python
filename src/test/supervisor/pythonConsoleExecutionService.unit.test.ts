@@ -22,9 +22,12 @@ suite('Python Supervisor - Console Execution Service', () => {
     let originalShowWarningMessage: unknown;
 
     setup(() => {
-        openDocument = sinon.stub(vscode.workspace, 'openTextDocument').resolves({
+        originalExecuteCommand = (vscode.commands as any).executeCommand;
+        originalShowWarningMessage = (vscode.window as any).showWarningMessage;
+        openDocument = sinon.stub().resolves({
             uri: vscode.Uri.file('/tmp/test.py'), isUntitled: false, isDirty: false,
         } as vscode.TextDocument);
+        sinon.define(vscode.workspace, 'openTextDocument', openDocument);
         unsavedScripts = new UnsavedScriptFiles();
         sinon.stub(unsavedScripts, 'write').resolves('/tmp/scratch.py');
         sinon.stub(unsavedScripts, 'watchExecution');
@@ -47,12 +50,10 @@ suite('Python Supervisor - Console Execution Service', () => {
             positronConsoleService,
             unsavedScripts,
         );
-        originalExecuteCommand = (vscode.commands as any).executeCommand;
-        originalShowWarningMessage = (vscode.window as any).showWarningMessage;
     });
 
     teardown(() => {
-        service.dispose();
+        service?.dispose();
         (vscode.commands as any).executeCommand = originalExecuteCommand;
         (vscode.window as any).showWarningMessage = originalShowWarningMessage;
         sinon.restore();

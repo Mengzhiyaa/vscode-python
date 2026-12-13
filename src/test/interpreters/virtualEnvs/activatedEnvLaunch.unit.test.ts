@@ -30,11 +30,21 @@ suite('Activated Env Launch', async () => {
     let activatedEnvLaunch: ActivatedEnvironmentLaunch;
     let _promptIfApplicable: sinon.SinonStub;
 
+    setup(() => {
+        // Keep the launch environment independent of the shell running Mocha.
+        const env = { ...process.env };
+        delete env.CONDA_PREFIX;
+        delete env.CONDA_SHLVL;
+        delete env.CONDA_AUTO_ACTIVATE_BASE;
+        delete env.VIRTUAL_ENV;
+        sinon.replace(process, 'env', env);
+    });
+
+    teardown(() => {
+        sinon.restore();
+    });
+
     suite('Method selectIfLaunchedViaActivatedEnv()', () => {
-        const oldVSCodeCLI = process.env.VSCODE_CLI;
-        const oldCondaPrefix = process.env.CONDA_PREFIX;
-        const oldCondaShlvl = process.env.CONDA_SHLVL;
-        const oldVirtualEnv = process.env.VIRTUAL_ENV;
         setup(() => {
             workspaceService = TypeMoq.Mock.ofType<IWorkspaceService>();
             pythonPathUpdaterService = TypeMoq.Mock.ofType<IPythonPathUpdaterServiceManager>();
@@ -44,30 +54,6 @@ suite('Activated Env Launch', async () => {
             _promptIfApplicable = sinon.stub(ActivatedEnvironmentLaunch.prototype, '_promptIfApplicable');
             _promptIfApplicable.returns(Promise.resolve());
             process.env.VSCODE_CLI = '1';
-        });
-
-        teardown(() => {
-            if (oldCondaPrefix) {
-                process.env.CONDA_PREFIX = oldCondaPrefix;
-            } else {
-                delete process.env.CONDA_PREFIX;
-            }
-            if (oldCondaShlvl) {
-                process.env.CONDA_SHLVL = oldCondaShlvl;
-            } else {
-                delete process.env.CONDA_SHLVL;
-            }
-            if (oldVirtualEnv) {
-                process.env.VIRTUAL_ENV = oldVirtualEnv;
-            } else {
-                delete process.env.VIRTUAL_ENV;
-            }
-            if (oldVSCodeCLI) {
-                process.env.VSCODE_CLI = oldVSCodeCLI;
-            } else {
-                delete process.env.VSCODE_CLI;
-            }
-            sinon.restore();
         });
 
         test('shares one pending write between startup and the environment creation check', async () => {
@@ -307,8 +293,6 @@ suite('Activated Env Launch', async () => {
     });
 
     suite('Method _promptIfApplicable()', () => {
-        const oldCondaPrefix = process.env.CONDA_PREFIX;
-        const oldCondaShlvl = process.env.CONDA_SHLVL;
         const prompts = [Common.bannerLabelYes, Common.bannerLabelNo];
         setup(() => {
             workspaceService = TypeMoq.Mock.ofType<IWorkspaceService>();
@@ -323,20 +307,6 @@ suite('Activated Env Launch', async () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             processService.setup((p) => (p as any).then).returns(() => undefined);
             sinon.stub(Conda, 'getConda').resolves(new Conda('conda'));
-        });
-
-        teardown(() => {
-            if (oldCondaPrefix) {
-                process.env.CONDA_PREFIX = oldCondaPrefix;
-            } else {
-                delete process.env.CONDA_PREFIX;
-            }
-            if (oldCondaShlvl) {
-                process.env.CONDA_SHLVL = oldCondaShlvl;
-            } else {
-                delete process.env.CONDA_SHLVL;
-            }
-            sinon.restore();
         });
 
         test('Shows prompt if base conda environment is activated and auto activate configuration is disabled', async () => {

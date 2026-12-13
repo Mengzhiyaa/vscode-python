@@ -28,6 +28,7 @@ env:
   # Path to the supervisor repository relative to the Python repository.
   SUPERVISOR_REPO_PATH: ../vscode-supervisor
   SUPERVISOR_REPOSITORY: Mengzhiyaa/vscode-supervisor
+  SUPERVISOR_REF: dev
 
 jobs:
   setup:
@@ -50,9 +51,10 @@ jobs:
             vsix_type = "insiders"
           else:
             vsix_type = "release"
-          print(f"::set-output name=vsix_name::ms-python-{vsix_type}.vsix")
-          print(f"::set-output name=vsix_basename::ms-python-{vsix_type}")
-          print(f"::set-output name=vsix_artifact_name::ms-python-{vsix_type}-vsix")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"vsix_name=ms-python-{vsix_type}.vsix", file=output)
+            print(f"vsix_basename=ms-python-{vsix_type}", file=output)
+            print(f"vsix_artifact_name=ms-python-{vsix_type}-vsix", file=output)
 
   build-vsix:
     name: Create VSIX
@@ -257,29 +259,19 @@ jobs:
         run: npm ci
 
       - name: Checkout vscode-supervisor
+        id: supervisor-checkout
+        if: matrix.test-suite != 'ts-unit' && matrix.test-suite != 'functional' && (matrix.test-suite != 'venv' || runner.os == 'Linux')
         uses: actions/checkout@v6
         with:
           repository: ${{ env.SUPERVISOR_REPOSITORY }}
+          ref: ${{ env.SUPERVISOR_REF }}
           path: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
           persist-credentials: false
 
-      - name: Verify Supervisor API sync
-        run: npm run verify:supervisor-api -- "${{ env.SUPERVISOR_REPO_PATH }}"
-
-      - name: Install supervisor dependencies
-        run: npm ci
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
-
-      # The Supervisor repository only carries the Unix development binary.
-      # Windows extension-host tests need kcserver.exe in resources/kallichore
-      # before Supervisor can activate as Python's extension dependency.
-      - name: Install Windows Supervisor binary
-        run: npm run install:binaries -- --retry 3
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
-
-      - name: Build supervisor
-        run: npm run build
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
+      - name: Package Supervisor for extension host tests
+        if: steps.supervisor-checkout.outcome == 'success'
+        shell: bash
+        run: bash build/ci/package-supervisor.sh "$SUPERVISOR_REPO_PATH"
 
       - name: Compile
         run: npx gulp prePublishNonBundle
@@ -358,7 +350,7 @@ jobs:
           TEST_FILES_SUFFIX: testvirtualenvs
           PYTHON_VIRTUAL_ENVS_LOCATION: './src/tmp/envPaths.json'
         shell: pwsh
-        if: matrix.test-suite == 'venv' && startsWith(matrix.python, 3.)
+        if: matrix.test-suite == 'venv' && startsWith(matrix.python, '3.')
         run: |
           python -m venv .venv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -427,7 +419,7 @@ jobs:
         env:
           TEST_FILES_SUFFIX: testvirtualenvs
           CI_PYTHON_VERSION: ${{ matrix.python }}
-          CODE_SUPERVISOR_PATH: ${{ env.SUPERVISOR_REPO_PATH }}
+          CODE_SUPERVISOR_VSIX: ${{ env.SUPERVISOR_REPO_PATH }}/supervisor.vsix
         uses: GabrielBB/xvfb-action@b706e4e27b14669b486812790492dc50ca16b465 # v1.7
         with:
           run: npm run testSingleWorkspace
@@ -437,7 +429,7 @@ jobs:
       - name: Run single-workspace tests
         env:
           CI_PYTHON_VERSION: ${{ matrix.python }}
-          CODE_SUPERVISOR_PATH: ${{ env.SUPERVISOR_REPO_PATH }}
+          CODE_SUPERVISOR_VSIX: ${{ env.SUPERVISOR_REPO_PATH }}/supervisor.vsix
         uses: GabrielBB/xvfb-action@b706e4e27b14669b486812790492dc50ca16b465 # v1.7
         with:
           run: npm run testSingleWorkspace
@@ -447,7 +439,7 @@ jobs:
       - name: Run multi-workspace tests
         env:
           CI_PYTHON_VERSION: ${{ matrix.python }}
-          CODE_SUPERVISOR_PATH: ${{ env.SUPERVISOR_REPO_PATH }}
+          CODE_SUPERVISOR_VSIX: ${{ env.SUPERVISOR_REPO_PATH }}/supervisor.vsix
         uses: GabrielBB/xvfb-action@b706e4e27b14669b486812790492dc50ca16b465 # v1.7
         with:
           run: npm run testMultiWorkspace
@@ -457,7 +449,7 @@ jobs:
       - name: Run debugger tests
         env:
           CI_PYTHON_VERSION: ${{ matrix.python }}
-          CODE_SUPERVISOR_PATH: ${{ env.SUPERVISOR_REPO_PATH }}
+          CODE_SUPERVISOR_VSIX: ${{ env.SUPERVISOR_REPO_PATH }}/supervisor.vsix
         uses: GabrielBB/xvfb-action@b706e4e27b14669b486812790492dc50ca16b465 # v1.7
         with:
           run: npm run testDebugger
@@ -511,20 +503,9 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ env.SUPERVISOR_REPOSITORY }}
+          ref: ${{ env.SUPERVISOR_REF }}
           path: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
           persist-credentials: false
-
-      - name: Install supervisor dependencies
-        run: npm ci
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
-
-      - name: Install target Supervisor binary
-        run: npm run install:binaries -- --platform "${{ matrix.vsix-target }}" --retry 3
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
-
-      - name: Build supervisor
-        run: npm run build
-        working-directory: ${{ env.SUPERVISOR_CHECKOUT_PATH }}
 
       - name: Smoke tests
         uses: ./.github/actions/smoke-tests

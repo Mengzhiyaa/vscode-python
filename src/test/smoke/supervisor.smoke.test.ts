@@ -188,49 +188,56 @@ suite('Smoke Test: Python Supervisor integration', function () {
 
     test('interrupts, restarts, and deletes the Python console session', async () => {
         const session = await startPythonConsole();
-        const states: string[] = [];
-        const errors: string[] = [];
+        const executionId = crypto.randomUUID();
+        const sentinel = `smoke_${executionId.replace(/-/g, '')}`;
+        let started = false;
+        let errorName: string | undefined;
         const disposables = [
             session.onDidChangeRuntimeState((state) => {
-                states.push(state);
                 console.log(`[Python Supervisor smoke] Session ${session.sessionId}: ${state}`);
             }),
-            session.onDidReceiveRuntimeMessageError((message) => errors.push(message.message)),
+            session.onDidReceiveRuntimeMessageStream((message) => {
+                if (message.parent_id === executionId && message.text.includes(sentinel)) {
+                    started = true;
+                }
+            }),
+            // Jupyter reports the exception type in ename. KeyboardInterrupt can have an empty evalue.
+            session.onDidReceiveRuntimeMessageError((message) => {
+                if (message.parent_id === executionId) {
+                    errorName = message.name;
+                }
+            }),
         ];
 
         try {
             session.execute(
-                'import time\nwhile True:\n    time.sleep(0.1)',
-                crypto.randomUUID(),
+                `import time\n${sentinel} = True\nprint("${sentinel}", flush=True)\nwhile True:\n    time.sleep(0.1)`,
+                executionId,
                 undefined,
                 undefined,
                 { source: 'python.supervisor.smokeTest.interrupt' },
             );
-            await runStage('wait for Python console to become busy', () =>
+            await runStage('wait for Python loop to start', () =>
                 waitForCondition(
-                    async () => session.state === 'busy',
+                    async () => started && session.state === 'busy',
                     CONDITION_TIMEOUT,
-                    `Python Supervisor console did not become busy (states: ${states.join(', ')})`,
+                    'Python Supervisor console did not start the interruptible code',
                 ),
             );
 
             await runStage('interrupt Python console', () =>
                 supervisorApi.services.runtimeSessionService.interruptSession(session.sessionId),
             );
-            await runStage('wait for Python console to become idle after interrupt', () =>
+            // The interrupt request can report idle before the execution emits its error.
+            await runStage('wait for the interrupted execution to finish', () =>
                 waitForCondition(
-                    async () => isIdle(session),
+                    async () => errorName !== undefined && isIdle(session),
                     CONDITION_TIMEOUT,
-                    `Python Supervisor console did not return to idle after interrupt (states: ${states.join(', ')})`,
+                    'Expected an execution error and an idle console after interrupt',
                 ),
             );
-            assert.ok(states.includes('busy'), `Expected a busy state; observed: ${states.join(', ')}`);
-            assert.ok(
-                errors.some((message) => message.includes('KeyboardInterrupt')),
-                `Expected KeyboardInterrupt after interrupt; received: ${errors.join(', ')}`,
-            );
+            assert.strictEqual(errorName, 'KeyboardInterrupt');
 
-            states.length = 0;
             await runStage('restart Python console', () =>
                 supervisorApi.services.runtimeSessionService.restartSession(
                     session.sessionId,
@@ -241,20 +248,23 @@ suite('Smoke Test: Python Supervisor integration', function () {
                 waitForCondition(
                     async () => isIdle(session),
                     CONDITION_TIMEOUT,
-                    `Python Supervisor console did not become idle after restart (states: ${states.join(', ')})`,
+                    'Python Supervisor console did not become idle after restart',
                 ),
             );
-            assert.ok(states.includes('restarting'), `Expected a restarting state; observed: ${states.join(', ')}`);
 
+            // A restarted kernel loses the old globals even if it goes through exited -> starting -> ready.
             const marker = `SUPERVISOR_RESTART_${crypto.randomUUID().replace(/-/g, '')}`;
             const output = await runStage('execute Python code after restart', (token) =>
-                executeAndCollectOutput(session, `print(${JSON.stringify(marker)})`, token),
+                executeAndCollectOutput(session, `assert "${sentinel}" not in globals()\nprint("${marker}")`, token),
             );
             assert.ok(
                 output.includes(marker),
                 `Expected output after restart to include ${marker}; received: ${output}`,
             );
 
+            await runStage('wait for Python console before deletion', () =>
+                waitForCondition(async () => isIdle(session), CONDITION_TIMEOUT, 'Python console still busy'),
+            );
             const deleted = await runStage('delete Python console', () =>
                 supervisorApi.services.runtimeSessionService.deleteSession(session.sessionId),
             );

@@ -51,7 +51,7 @@ const PYTHON_ENV_INFO_CACHE_KEY = 'PYTHON_ENV_INFO_CACHEv2';
 
 export function shouldUseNativeLocator(): boolean {
     const config = getConfiguration('python');
-    return config.get<string>('locator', 'js') === 'native';
+    return config.get<string>('locator', 'native') === 'native';
 }
 
 /**

@@ -18,8 +18,9 @@ import {
 import * as venvUtils from '../../../../client/pythonEnvironments/creation/provider/venvUtils';
 
 suite('uv environment creation', () => {
-    const root = path.join(os.tmpdir(), 'uv project');
-    const workspace: WorkspaceFolder = { uri: Uri.file(root), name: 'uv project', index: 0 };
+    const uri = Uri.file(path.join(os.tmpdir(), 'uv project'));
+    const workspace: WorkspaceFolder = { uri, name: 'uv project', index: 0 };
+    const root = uri.fsPath;
     let tokenSource: CancellationTokenSource;
     let run: sinon.SinonStub;
 

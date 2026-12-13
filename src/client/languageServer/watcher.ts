@@ -133,7 +133,11 @@ export class LanguageServerWatcher implements IExtensionActivationService, ILang
     ): Promise<ILanguageServerExtensionManager> {
         const lsResource = this.getWorkspaceUri(resource);
         const currentInterpreter = this.workspaceInterpreters.get(lsResource.fsPath);
-        const interpreter = await this.interpreterService?.getActiveInterpreter(resource);
+        // Jedi needs a real executable. A cold-start timeout can otherwise leave it
+        // stopped indefinitely when discovery completes without a settings change.
+        const interpreter = await this.interpreterService?.getActiveInterpreter(resource, {
+            waitForResolution: languageServerType === LanguageServerType.Jedi && this.workspaceService.isTrusted,
+        });
 
         // Destroy the old language server if it's different.
         if (currentInterpreter && interpreter !== currentInterpreter) {
