@@ -17,7 +17,9 @@ import os from 'os';
 import path from 'path';
 import process from 'process';
 import crypto from 'crypto';
-import { execFileSync, execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { pipeline } from 'stream/promises';
+import JSZip from 'jszip';
 import { fileURLToPath } from 'url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -140,7 +142,7 @@ function verifyChecksum(filePath, expectedDigest) {
 }
 
 function canExecuteTarget(platform) {
-    const hostPlatform = detectPlatform();
+    const hostPlatform = `${normalizeOs(os.platform())}-${normalizeArch(os.arch())}`;
     return platform === hostPlatform || (platform.startsWith('darwin-') && hostPlatform.startsWith('darwin-'));
 }
 
@@ -170,7 +172,7 @@ function verifyBinaryVersion(binaryPath, version, platform) {
 
 function download(url, destination) {
     return new Promise((resolve, reject) => {
-        const output = fs.createWriteStream(destination);
+        let output;
         let activeRequest;
         let settled = false;
 
@@ -190,7 +192,7 @@ function download(url, destination) {
             settled = true;
             clearTimeout(timeout);
             activeRequest?.destroy();
-            output.destroy();
+            output?.destroy();
             fs.rm(destination, { force: true }, () => reject(error));
         };
 
@@ -224,51 +226,25 @@ function download(url, destination) {
                         return;
                     }
 
-                    response.on('error', fail);
-                    response.pipe(output);
-                    output.on('finish', () => {
-                        output.close(finish);
-                    });
+                    output = fs.createWriteStream(destination);
+                    pipeline(response, output).then(finish, fail);
                 })
                 .on('error', fail);
         };
 
-        output.on('error', fail);
         request(url, 0);
     });
 }
 
-function extractZip(archivePath, destination) {
-    fs.mkdirSync(destination, { recursive: true });
-
-    if (process.platform === 'win32') {
-        execSync(
-            `powershell -NoProfile -Command "Expand-Archive -Path '${archivePath}' -DestinationPath '${destination}' -Force"`,
-            { stdio: 'pipe' },
-        );
-        return;
+async function extractZipBinary(archivePath, executableName, stagedPath) {
+    const zip = await JSZip.loadAsync(await fs.promises.readFile(archivePath));
+    const entry = Object.values(zip.files).find(
+        (file) => !file.dir && path.posix.basename(file.name) === executableName,
+    );
+    if (!entry) {
+        throw new Error(`Could not find ${executableName} in ${path.basename(archivePath)}`);
     }
-
-    execSync(`unzip -o -q "${archivePath}" -d "${destination}"`, { stdio: 'pipe' });
-}
-
-function findFile(rootDir, filename) {
-    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
-    for (const entry of entries) {
-        const entryPath = path.join(rootDir, entry.name);
-        if (entry.isFile() && entry.name === filename) {
-            return entryPath;
-        }
-
-        if (entry.isDirectory()) {
-            const nested = findFile(entryPath, filename);
-            if (nested) {
-                return nested;
-            }
-        }
-    }
-
-    return undefined;
+    await pipeline(entry.nodeStream(), fs.createWriteStream(stagedPath));
 }
 
 // ---------------------------------------------------------------------------
@@ -292,24 +268,17 @@ async function installApk(version, checksum, platform) {
 
     try {
         const archivePath = path.join(tempDir, archiveFile);
-        const extractDir = path.join(tempDir, 'extract');
 
         console.log(`Installing apk ${version} for ${platform} (archive: ${downloadPlatform})`);
         console.log(`Downloading ${downloadUrl}`);
         await download(downloadUrl, archivePath);
         verifyChecksum(archivePath, checksum);
-        extractZip(archivePath, extractDir);
-
-        const extractedBinary = findFile(extractDir, executableName);
-        if (!extractedBinary) {
-            throw new Error(`Could not find ${executableName} in extracted archive`);
-        }
 
         const destination = path.join(installDir, executableName);
         const stagedDestination = path.join(installDir, `.install-${process.pid}-${executableName}`);
         fs.mkdirSync(installDir, { recursive: true });
         try {
-            fs.copyFileSync(extractedBinary, stagedDestination);
+            await extractZipBinary(archivePath, executableName, stagedDestination);
 
             if (process.platform !== 'win32') {
                 fs.chmodSync(stagedDestination, 0o755);
