@@ -28,6 +28,7 @@ import { StopWatch } from '../common/utils/stopWatch';
 import { FileChangeType } from '../common/platform/fileSystemWatcher';
 import { categoryToKind, NativePythonEnvironmentKind } from './base/locators/common/nativePythonUtils';
 import { getCondaEnvDirs, getCondaPathSetting, setCondaBinary } from './common/environmentManagers/conda';
+import { isParentPath, normCasePath } from './common/externalDependencies';
 import { setPyEnvBinary } from './common/environmentManagers/pyenv';
 import {
     createPythonWatcher,
@@ -280,6 +281,7 @@ class NativePythonEnvironments implements IDiscoveryAPI, Disposable {
     private _refreshPromise?: Deferred<void>;
 
     private _envs: PythonEnvInfo[] = [];
+    private readonly pendingResolutions = new Map<string, symbol>();
 
     private _disposables: Disposable[] = [];
 
@@ -299,6 +301,7 @@ class NativePythonEnvironments implements IDiscoveryAPI, Disposable {
     }
 
     dispose(): void {
+        this.pendingResolutions.clear();
         this._disposables.forEach((d) => d.dispose());
     }
 
@@ -494,8 +497,8 @@ class NativePythonEnvironments implements IDiscoveryAPI, Disposable {
         const watcher = createPythonWatcher();
         this._disposables.push(
             watcher.onDidGlobalEnvChanged((e) => this.pathEventHandler(e)),
-            watcher.onDidWorkspaceEnvChanged(async (e) => {
-                await this.workspaceEventHandler(e);
+            watcher.onDidWorkspaceEnvChanged((e) => {
+                this.workspaceEventHandler(e).catch(error => traceWarn('Workspace interpreter refresh failed', error));
             }),
             onDidChangeWorkspaceFolders((e: WorkspaceFoldersChangeEvent) => {
                 e.removed.forEach((wf) => watcher.unwatchWorkspace(wf));
@@ -530,13 +533,33 @@ class NativePythonEnvironments implements IDiscoveryAPI, Disposable {
     }
 
     private async workspaceEventHandler(e: PythonWorkspaceEnvEvent): Promise<void> {
-        if (e.type === FileChangeType.Created || e.type === FileChangeType.Changed) {
+        const key = normCasePath(e.executable);
+        if (e.type === FileChangeType.Deleted) {
+            for (const pending of this.pendingResolutions.keys()) {
+                if (isParentPath(pending, key)) {
+                    this.pendingResolutions.delete(pending);
+                }
+            }
+            for (const env of this._envs) {
+                if (isParentPath(env.executable.filename, key)) {
+                    this.removeEnv(env);
+                }
+            }
+            return;
+        }
+
+        // An earlier lookup can finish after the environment was removed or recreated.
+        const request = Symbol();
+        this.pendingResolutions.set(key, request);
+        try {
             const native = await this.finder.resolve(e.executable);
-            if (native) {
+            if (native && this.pendingResolutions.get(key) === request) {
                 this.addEnv(native, e.workspaceFolder.uri);
             }
-        } else {
-            this.removeEnv(e.executable);
+        } finally {
+            if (this.pendingResolutions.get(key) === request) {
+                this.pendingResolutions.delete(key);
+            }
         }
     }
 }

@@ -3,9 +3,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { FileSystemPathUtils } from '../common/platform/fs-paths';
+import type { IInterpreterPathService } from '../common/types';
 import { IInterpreterService } from '../interpreter/contracts';
-import { isParentPath } from '../pythonEnvironments/common/externalDependencies';
-import { EnvironmentType, PythonEnvironment, virtualEnvTypes } from '../pythonEnvironments/info';
+import { getUserHomeDir } from '../common/utils/platform';
+import { normCasePath } from '../pythonEnvironments/common/externalDependencies';
+import {
+    describeInterpreter,
+    environmentRoot,
+    isProjectEnvironment,
+    isUnsupportedPython,
+    rankInstallations,
+    type RankingContext,
+} from './interpreterRanking';
+import { EnvironmentType, getEnvironmentTypeName, PythonEnvironment, virtualEnvTypes } from '../pythonEnvironments/info';
 import { getPythonDiscoveryRootSignature } from './discoveryRootSignature';
 import { createApkKernelSpec, isApkBinaryAvailable } from './kernelSpec';
 import { PythonLanguageLspFactory } from './pythonLsp';
@@ -30,6 +40,7 @@ export interface PythonRuntimeInstallation {
     envType: EnvironmentType;
     sysPrefix?: string;
     version?: string;
+    prerelease?: boolean;
     architecture?: string;
 }
 
@@ -110,12 +121,7 @@ export function isPythonRuntimeCacheable(
     if (path.normalize(installation.pythonPath).includes(`${path.sep}shims${path.sep}`)) {
         return false;
     }
-    return !workspaceFolderPaths.some(folder =>
-        folder && (
-            isParentPath(installation.pythonPath, folder) ||
-            !!installation.envPath && isParentPath(installation.envPath, folder)
-        ),
-    );
+    return !isProjectEnvironment(installation, workspaceFolderPaths);
 }
 
 export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRuntimeInstallation> {
@@ -123,18 +129,34 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
     readonly languageId = PYTHON_LANGUAGE_ID;
     readonly languageName = 'Python';
     readonly lspFactory = new PythonLanguageLspFactory();
+    readonly workspaceRecommendationBehavior = RUNTIME_STARTUP_BEHAVIOR.Immediate;
 
     private _activeInterpreterPath: string | undefined;
     private readonly _onDidDiscoverInstallation = new vscode.EventEmitter<PythonRuntimeInstallation>();
     readonly onDidDiscoverInstallation = this._onDidDiscoverInstallation.event;
+    private readonly _removed = new vscode.EventEmitter<{ runtimeId: string }>();
+    readonly onDidRemoveRuntime = this._removed.event;
 
     constructor(
         private readonly _extensionContext: vscode.ExtensionContext,
         private readonly interpreterService: IInterpreterService,
+        private readonly interpreterPathService?: IInterpreterPathService,
     ) {}
 
     reportDiscoveredInstallation(installation: PythonRuntimeInstallation): void {
         this._onDidDiscoverInstallation.fire(installation);
+    }
+
+    reportRemovedInterpreter(interpreter: PythonEnvironment): void {
+        const installation = this.installationFromEnvironment(interpreter);
+        if (this.isActiveInstallation(installation)) {
+            this._activeInterpreterPath = undefined;
+        }
+        this._removed.fire({ runtimeId: this.createRuntimeId(installation) });
+    }
+
+    recommendInstallation(installations: readonly PythonRuntimeInstallation[]): PythonRuntimeInstallation | undefined {
+        return rankInstallations(installations, this.rankingContext()).find(entry => entry.eligible)?.item;
     }
 
     async *discoverInstallations(logChannel: vscode.LogOutputChannel): AsyncGenerator<PythonRuntimeInstallation> {
@@ -142,8 +164,8 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             return;
         }
         await this.triggerInterpreterRefresh(logChannel);
-        for (const interpreter of this.listInterpreterEnvironments()) {
-            yield this.installationFromEnvironment(interpreter);
+        for (const entry of rankInstallations(this.listInstallations(), this.rankingContext())) {
+            yield entry.item;
         }
     }
 
@@ -154,14 +176,8 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             return undefined;
         }
         await this.triggerInterpreterRefresh(logChannel);
-        const resource = this.getPrimaryWorkspaceUri();
-        const activeInterpreter = await this.interpreterService.getActiveInterpreter(resource);
-        if (activeInterpreter) {
-            return this.installationFromEnvironment(activeInterpreter);
-        }
-
-        const [firstInterpreter] = this.listInterpreterEnvironments();
-        return firstInterpreter ? this.installationFromEnvironment(firstInterpreter) : undefined;
+        const active = await this.interpreterService.getActiveInterpreter(this.getPrimaryWorkspaceUri());
+        return this.recommendInstallation(this.listInstallations(active));
     }
 
     async resolveActiveInstallation(
@@ -185,15 +201,13 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         }
         await this.triggerInterpreterRefresh(logChannel);
         const preselectedPath = options.preselectRuntimePath;
-        const items: InterpreterQuickPickItem[] = this.listInterpreterEnvironments().map((interpreter) => {
-            const installation = this.installationFromEnvironment(interpreter);
-            const sourceLabel = getSourceLabel(installation.envType);
-            const version = installation.version ?? 'Unknown';
-            const label = installation.displayName ?? installation.envName ?? path.basename(installation.pythonPath);
+        const ranked = rankInstallations(this.listInstallations(), this.rankingContext());
+        const items: InterpreterQuickPickItem[] = ranked.filter(entry => !entry.hidden).map(({ item: installation }) => {
+            const { label, description, unsupported } = this.getRuntimePickerInfo(installation);
             return {
                 label,
                 iconPath: this.getRuntimeIconPath(installation),
-                description: `${version} • ${sourceLabel}`,
+                description: unsupported ? vscode.l10n.t('{0} · Unsupported', description) : description,
                 detail: installation.pythonPath,
                 picked: preselectedPath ? comparePaths(installation.pythonPath, preselectedPath) : false,
                 installation,
@@ -230,6 +244,27 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         return `Python ${this.getRuntimeShortName(installation)}`;
     }
 
+    getRuntimePickerInfo(installation: PythonRuntimeInstallation) {
+        const tool = getEnvironmentTypeName(installation.envType);
+        const name = installation.envName?.trim() || (tool ? path.basename(environmentRoot(installation)) : undefined);
+        const environment = [tool, name !== installation.version ? name : undefined].filter(Boolean).join(': ');
+        const version = installation.version ? `Python ${installation.version}` : 'Python';
+        const { project, configured, activated, active, hidden } = describeInterpreter(installation, this.rankingContext());
+        const recommendationReason = configured ? vscode.l10n.t('Configured interpreter')
+            : activated ? vscode.l10n.t('Activated environment')
+            : project ? vscode.l10n.t('Project environment')
+            : active ? vscode.l10n.t('Selected Python interpreter')
+            : undefined;
+        return {
+            label: environment || version,
+            description: environment ? version : this.getRuntimeSource(installation),
+            group: project ? vscode.l10n.t('Project environments') : vscode.l10n.t('Global environments'),
+            recommendationReason,
+            hidden,
+            unsupported: isUnsupportedPython(installation.version),
+        };
+    }
+
     getRuntimeIconPath(_installation: PythonRuntimeInstallation): vscode.IconPath {
         return getPythonIconUri(this._extensionContext);
     }
@@ -245,9 +280,10 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
     createRuntimeMetadata(
         _context: vscode.ExtensionContext,
         installation: PythonRuntimeInstallation,
-        logChannel: vscode.LogOutputChannel,
+        logChannel?: vscode.LogOutputChannel,
     ): LanguageRuntimeMetadata {
         const runtimeShortName = this.getRuntimeShortName(installation);
+        const pinned = this.isWorkspacePinned(installation);
         return {
             runtimeId: this.createRuntimeId(installation),
             extensionId: this.extensionId,
@@ -261,11 +297,10 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             languageName: this.languageName,
             languageVersion: installation.version ?? '0.0.0',
             base64EncodedIconSvg: loadPythonIconBase64(this._extensionContext, logChannel),
-            startupBehavior: this.isActiveInstallation(installation)
-                ? RUNTIME_STARTUP_BEHAVIOR.Immediate
-                : RUNTIME_STARTUP_BEHAVIOR.Implicit,
+            startupBehavior: RUNTIME_STARTUP_BEHAVIOR.Implicit,
             sessionLocation: RUNTIME_SESSION_LOCATION.Workspace,
-            cacheable: isPythonRuntimeCacheable(
+            workspacePinned: pinned,
+            cacheable: !pinned && isPythonRuntimeCacheable(
                 installation,
                 (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath),
             ),
@@ -328,7 +363,34 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             throw new Error(`Python interpreter does not exist: ${installation.pythonPath}`);
         }
 
-        return metadata;
+        const pinned = this.isWorkspacePinned(installation);
+        return {
+            ...metadata,
+            workspacePinned: pinned,
+            cacheable: pinned ? false : metadata.cacheable,
+            startupBehavior: metadata.startupBehavior === RUNTIME_STARTUP_BEHAVIOR.Immediate
+                ? RUNTIME_STARTUP_BEHAVIOR.Implicit
+                : metadata.startupBehavior,
+        };
+    }
+
+    async pinnedWorkspaceRuntime(): Promise<LanguageRuntimeMetadata | undefined> {
+        const pinnedPath = this.getWorkspaceInterpreterPath();
+        if (!pinnedPath || !fs.existsSync(pinnedPath) || !isApkBinaryAvailable(this._extensionContext)) {
+            return undefined;
+        }
+
+        // Resolve only the selected interpreter while Supervisor waits to restore an affiliation.
+        const interpreter = await this.interpreterService.getInterpreterDetails(
+            pinnedPath,
+            this.getPrimaryWorkspaceUri(),
+        );
+        if (!interpreter) {
+            return undefined;
+        }
+        const installation = this.installationFromEnvironment(interpreter);
+        const metadata = this.createRuntimeMetadata(this._extensionContext, installation);
+        return metadata.workspacePinned ? metadata : undefined;
     }
 
     async shouldRecommendForWorkspace(): Promise<boolean> {
@@ -346,6 +408,7 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
     }
 
     installationFromEnvironment(interpreter: PythonEnvironment): PythonRuntimeInstallation {
+        const release = interpreter.version?.prerelease?.[0];
         return {
             pythonPath: interpreter.path,
             displayName: interpreter.displayName,
@@ -354,6 +417,7 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
             envType: interpreter.envType,
             sysPrefix: interpreter.sysPrefix,
             version: getVersionString(interpreter),
+            prerelease: !!release && release !== 'final',
             architecture: String(interpreter.architecture),
         };
     }
@@ -431,29 +495,68 @@ export class PythonRuntimeProvider implements ILanguageRuntimeProvider<PythonRun
         return parts.join(' ');
     }
 
+    private getWorkspaceInterpreterPath(): string | undefined {
+        const resource = this.getPrimaryWorkspaceUri();
+        if (!resource || !this.interpreterPathService) {
+            return undefined;
+        }
+        // Stored workspace selections take precedence over python.defaultInterpreterPath.
+        const settings = this.interpreterPathService.inspect(resource);
+        if (!settings.workspaceFolderValue && !settings.workspaceValue) {
+            return undefined;
+        }
+        const selected = this.interpreterPathService.get(resource);
+        return path.isAbsolute(selected) ? selected : undefined;
+    }
+
+    private isWorkspacePinned(installation: PythonRuntimeInstallation): boolean {
+        const selected = this.getWorkspaceInterpreterPath();
+        if (!selected || isUnsupportedPython(installation.version)) {
+            return false;
+        }
+        return comparePaths(selected, installation.pythonPath) || comparePaths(selected, environmentRoot(installation));
+    }
+
     private getPrimaryWorkspaceUri(): vscode.Uri | undefined {
         return vscode.workspace.workspaceFolders?.[0]?.uri;
     }
 
-    private listInterpreterEnvironments(): PythonEnvironment[] {
-        const interpreters = this.interpreterService.getInterpreters(this.getPrimaryWorkspaceUri());
-        const unique = new Map<string, PythonEnvironment>();
-        for (const interpreter of interpreters) {
-            if (interpreter.path) {
-                unique.set(
-                    process.platform === 'win32' ? interpreter.path.toLowerCase() : interpreter.path,
-                    interpreter,
-                );
+    private rankingContext(): RankingContext {
+        const resource = this.getPrimaryWorkspaceUri();
+        const config = vscode.workspace.getConfiguration('python', resource);
+        const home = getUserHomeDir();
+        const configured = this.interpreterPathService?.get(resource);
+        const roots = [
+            config.get<string>('venvPath'),
+            process.env.WORKON_HOME,
+            process.env.PYENV_ROOT,
+            ...(process.env.CONDA_ENVS_PATH ?? '').split(path.delimiter),
+        ];
+        if (home) {
+            roots.push(path.join(home, '.pyenv'), path.join(home, '.virtualenvs'));
+            for (const folder of config.get<string[]>('venvFolders') ?? []) {
+                roots.push(path.resolve(home, folder));
             }
         }
-        return Array.from(unique.values()).sort((left, right) => {
-            if (this._activeInterpreterPath && comparePaths(left.path, this._activeInterpreterPath)) {
-                return -1;
+        return {
+            folders: (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath),
+            home,
+            configured: configured && path.isAbsolute(configured) ? configured : undefined,
+            activated: process.env.VIRTUAL_ENV || process.env.CONDA_PREFIX,
+            active: this._activeInterpreterPath,
+            searchPath: (process.env.PATH ?? '').split(path.delimiter).filter(Boolean),
+            sharedRoots: roots.filter((root): root is string => !!root && path.isAbsolute(root)),
+        };
+    }
+
+    private listInstallations(active?: PythonEnvironment): PythonRuntimeInstallation[] {
+        const interpreters = this.interpreterService.getInterpreters(this.getPrimaryWorkspaceUri());
+        const unique = new Map<string, PythonRuntimeInstallation>();
+        for (const interpreter of active ? [...interpreters, active] : interpreters) {
+            if (interpreter.path) {
+                unique.set(normCasePath(interpreter.path), this.installationFromEnvironment(interpreter));
             }
-            if (this._activeInterpreterPath && comparePaths(right.path, this._activeInterpreterPath)) {
-                return 1;
-            }
-            return left.path.localeCompare(right.path);
-        });
+        }
+        return Array.from(unique.values());
     }
 }

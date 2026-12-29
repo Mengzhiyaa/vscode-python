@@ -68,7 +68,7 @@ export class PythonRuntimeStartupManager implements vscode.Disposable, IRuntimeM
         );
         this._runtimeManager.registerDiscoveredRuntime?.(this._runtimeProvider.languageId, installation, metadata);
 
-        return [metadata];
+        return [{ ...metadata, startupBehavior: this._runtimeProvider.workspaceRecommendationBehavior, cacheable: false }];
     }
 
     dispose(): void {

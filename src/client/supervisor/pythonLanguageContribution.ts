@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { Commands } from '../common/constants';
+import { IInterpreterPathService } from '../common/types';
 import { IInterpreterService } from '../interpreter/contracts';
 import { IServiceContainer } from '../ioc/types';
 import { PythonEnvironment } from '../pythonEnvironments/info';
@@ -48,11 +49,13 @@ class PythonSupervisorController implements vscode.Disposable {
                 );
             }),
             interpreterService.onDidChangeInterpreters((event) => {
-                if (!event.new) {
-                    return;
+                // A same-path replacement is reconciled atomically by Supervisor.
+                if (event.old && event.old.path !== event.new?.path) {
+                    this._runtimeProvider.reportRemovedInterpreter(event.old);
                 }
-
-                void this.registerInterpreter(event.new, 'Python interpreter discovered');
+                if (event.new) {
+                    void this.registerInterpreter(event.new, 'Python interpreter discovered');
+                }
             }),
             this.registerCommand(PYTHON_START_SUPERVISOR_CONSOLE_COMMAND, () => this.startConsole()),
             this.registerCommand(PYTHON_SELECT_SUPERVISOR_RUNTIME_COMMAND, () => this.selectRuntime()),
@@ -242,7 +245,11 @@ export class PythonLanguageContribution {
         private readonly _serviceContainer: IServiceContainer,
         private readonly _dapEnabled = true,
     ) {
-        this.runtimeProvider = new PythonRuntimeProvider(_extensionContext, _interpreterService);
+        this.runtimeProvider = new PythonRuntimeProvider(
+            _extensionContext,
+            _interpreterService,
+            _serviceContainer.get<IInterpreterPathService>(IInterpreterPathService),
+        );
     }
 
     getRuntimeSessionManager(logChannel: vscode.LogOutputChannel): PythonRuntimeSessionManager {

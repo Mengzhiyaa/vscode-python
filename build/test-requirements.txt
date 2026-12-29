@@ -36,5 +36,5 @@ pytest-timeout
 # for pytest-describe related tests
 pytest-describe
 
-# for pytest-ruff related tests
-pytest-ruff
+# File-level Ruff items report the first line in the discovery fixture.
+pytest-ruff>=0.6

@@ -42,10 +42,12 @@ function outputItems(data: Record<string, unknown>): vscode.NotebookCellOutputIt
     });
 }
 
-function outputFromData(data: Record<string, unknown>, outputId?: string): vscode.NotebookCellOutput {
-    return new vscode.NotebookCellOutput(outputItems(data), {
-        outputId,
-    });
+function outputFromData(
+    data: Record<string, unknown>,
+    outputId?: string,
+    outputMetadata?: Record<string, unknown>,
+): vscode.NotebookCellOutput {
+    return new vscode.NotebookCellOutput(outputItems(data), { outputId, metadata: outputMetadata });
 }
 
 export class PythonSupervisorNotebookController implements vscode.Disposable {
@@ -136,7 +138,7 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
     ): Promise<void> {
         const execution = this._controller.createNotebookCellExecution(cell);
         const executionId = crypto.randomUUID();
-        const outputsById = new Map<string, vscode.NotebookCellOutput>();
+        const outputs: vscode.NotebookCellOutput[] = [];
         const disposables: vscode.Disposable[] = [];
         let failed = false;
         let finished = false;
@@ -147,12 +149,12 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
             resolveCompletion = resolve;
         });
 
-        const enqueueOutput = (update: () => Thenable<void> | Promise<void>): void => {
+        const enqueueOutput = (update: () => Thenable<void>, isClear = false): void => {
             outputQueue = outputQueue
                 .then(async () => {
-                    if (clearOnNextOutput) {
+                    if (!isClear && clearOnNextOutput) {
                         clearOnNextOutput = false;
-                        outputsById.clear();
+                        outputs.length = 0;
                         await execution.clearOutput();
                     }
                     await update();
@@ -167,6 +169,11 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                 });
         };
 
+        const appendOutput = async (output: vscode.NotebookCellOutput): Promise<void> => {
+            await execution.appendOutput(output);
+            outputs.push(output);
+        };
+
         const finish = async (success: boolean | undefined): Promise<void> => {
             if (finished) {
                 return;
@@ -174,7 +181,7 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
             finished = true;
             disposables.forEach((disposable) => disposable.dispose());
             await outputQueue;
-            execution.end(success, Date.now());
+            execution.end(failed ? false : success, Date.now());
             resolveCompletion();
         };
 
@@ -186,7 +193,7 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                     return;
                 }
                 enqueueOutput(() =>
-                    execution.appendOutput(
+                    appendOutput(
                         new vscode.NotebookCellOutput([
                             message.name === 'stderr'
                                 ? vscode.NotebookCellOutputItem.stderr(message.text)
@@ -209,29 +216,25 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                 error.name = message.name;
                 error.stack = message.traceback.join('\n');
                 enqueueOutput(() =>
-                    execution.appendOutput(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(error)])),
+                    appendOutput(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(error)])),
                 );
             }),
             session.onDidReceiveRuntimeMessageOutput((message: RuntimeOutputMessage) => {
                 if (!isCurrentExecution(message)) {
                     return;
                 }
-                const output = outputFromData(message.data, message.output_id);
-                if (message.output_id) {
-                    outputsById.set(message.output_id, output);
-                }
-                enqueueOutput(() => execution.appendOutput(output));
+                enqueueOutput(() =>
+                    appendOutput(outputFromData(message.data, message.output_id, message.outputMetadata)),
+                );
             }),
             session.onDidReceiveRuntimeMessageResult((message: RuntimeResultMessage) => {
                 if (!isCurrentExecution(message)) {
                     return;
                 }
                 execution.executionOrder = message.execution_count;
-                const output = outputFromData(message.data, message.output_id);
-                if (message.output_id) {
-                    outputsById.set(message.output_id, output);
-                }
-                enqueueOutput(() => execution.appendOutput(output));
+                enqueueOutput(() =>
+                    appendOutput(outputFromData(message.data, message.output_id, message.outputMetadata)),
+                );
             }),
             session.onDidReceiveRuntimeMessagePrompt((message: RuntimePromptMessage) => {
                 if (!isCurrentExecution(message)) {
@@ -264,27 +267,33 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                 if (!isCurrentExecution(message)) {
                     return;
                 }
-                if (message.wait) {
-                    clearOnNextOutput = true;
-                    return;
-                }
                 enqueueOutput(async () => {
-                    outputsById.clear();
-                    await execution.clearOutput();
-                });
+                    clearOnNextOutput = message.wait;
+                    if (!message.wait) {
+                        outputs.length = 0;
+                        await execution.clearOutput();
+                    }
+                }, true);
             }),
             session.onDidReceiveRuntimeMessageUpdateOutput((message: RuntimeUpdateOutputMessage) => {
                 if (!isCurrentExecution(message)) {
                     return;
                 }
-                const output = outputsById.get(message.output_id);
-                if (output) {
-                    enqueueOutput(() => execution.replaceOutputItems(outputItems(message.data ?? {}), output));
-                    return;
-                }
-                const nextOutput = outputFromData(message.data ?? {}, message.output_id);
-                outputsById.set(message.output_id, nextOutput);
-                enqueueOutput(() => execution.appendOutput(nextOutput));
+                enqueueOutput(async () => {
+                    const output = outputs.find(item => item.metadata?.outputId === message.output_id);
+                    if (!output) {
+                        await appendOutput(outputFromData(message.data, message.output_id, message.outputMetadata));
+                        return;
+                    }
+                    output.items = outputItems(message.data);
+                    if (message.outputMetadata === undefined) {
+                        await execution.replaceOutputItems(output.items, output);
+                    } else {
+                        // VS Code can replace items alone, but metadata belongs to the whole output.
+                        output.metadata = { ...output.metadata, metadata: message.outputMetadata };
+                        await execution.replaceOutput(outputs);
+                    }
+                });
             }),
             session.onDidReceiveRuntimeMessageIPyWidget((message: RuntimeIPyWidgetMessage) => {
                 const original = message.original_message;
@@ -292,10 +301,7 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                     return;
                 }
                 const output = outputFromData(original.data, original.output_id);
-                if (original.output_id) {
-                    outputsById.set(original.output_id, output);
-                }
-                enqueueOutput(() => execution.appendOutput(output));
+                enqueueOutput(() => appendOutput(output));
             }),
             session.onDidReceiveRuntimeMessageState((message: RuntimeStateMessage) => {
                 if (isCurrentExecution(message) && message.state === 'idle') {
@@ -324,10 +330,30 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
             }),
         );
 
+        // A rejected submission can emit cancellation before throwing. Let the catch
+        // handler append the error before ending the cell in that case.
+        let submitted = false;
+        let cancelled = false;
+        if (session.onDidCancelExecution) {
+            disposables.push(
+                session.onDidCancelExecution((id) => {
+                    if (id === executionId) {
+                        cancelled = true;
+                        if (submitted) {
+                            void finish(false);
+                        }
+                    }
+                }),
+            );
+        }
+
         execution.start(Date.now());
-        await execution.clearOutput();
         try {
-            session.execute(
+            await execution.clearOutput();
+            if (finished) {
+                return completion;
+            }
+            await session.execute(
                 cell.document.getText(),
                 executionId,
                 'interactive' as RuntimeCodeExecutionMode,
@@ -338,10 +364,17 @@ export class PythonSupervisorNotebookController implements vscode.Disposable {
                     metadata: { cellId: getCellId(cell) },
                 },
             );
+            submitted = true;
+            if (cancelled) {
+                await finish(false);
+            }
         } catch (error) {
+            if (finished) {
+                return completion;
+            }
             failed = true;
             enqueueOutput(() =>
-                execution.appendOutput(
+                appendOutput(
                     new vscode.NotebookCellOutput([
                         vscode.NotebookCellOutputItem.error(error instanceof Error ? error : new Error(String(error))),
                     ]),

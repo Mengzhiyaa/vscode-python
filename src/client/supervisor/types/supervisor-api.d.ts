@@ -170,6 +170,8 @@ export interface LanguageRuntimeMetadata {
     sessionLocation?: LanguageRuntimeSessionLocation;
     startupBehavior: LanguageRuntimeStartupBehavior;
     cacheable?: boolean;
+    /** Explicitly selected by the workspace, ahead of previous session history. */
+    workspacePinned?: boolean;
     extraRuntimeData?: unknown;
 }
 /**
@@ -308,7 +310,7 @@ export interface ILanguageConsoleLspConfiguration {
     readonly settings?: Readonly<Record<string, unknown>>;
     /** Vetted server commands; never interpreted as VS Code commands. */
     readonly allowedCommands?: readonly string[];
-    /** Use runtime completion when the Console server returns no suggestions. Defaults to true. */
+    /** Enable runtime completion when the Console LSP has no completion provider. Defaults to true. */
     readonly kernelCompletionFallback?: boolean;
 }
 export interface ILanguageLspFactory {
@@ -327,9 +329,22 @@ export interface ILanguageRuntimeProvider<TInstallation = unknown> {
     readonly lspFactory?: ILanguageLspFactory;
     discoverInstallations(logChannel: vscode.LogOutputChannel): AsyncGenerator<TInstallation>;
     resolveInitialInstallation(logChannel: vscode.LogOutputChannel): Promise<TInstallation | undefined>;
+    /** Choose a fallback from the current inventory, including additions and removals since discovery.
+     * Must be synchronous and free of I/O. Return undefined when no installation is suitable.
+     */
+    recommendInstallation?(installations: readonly TInstallation[]): TInstallation | undefined;
     promptForInstallation(logChannel: vscode.LogOutputChannel, options?: ILanguageInstallationPickerOptions): Promise<TInstallation | undefined>;
     formatRuntimeName(installation: TInstallation): string;
     getRuntimeIconPath?(installation: TInstallation): vscode.IconPath | undefined;
+    /** Optional localized picker labels for an installation. Paths and runtime identities stay unchanged. */
+    getRuntimePickerInfo?(installation: TInstallation): {
+        label?: string;
+        description?: string;
+        group?: string;
+        recommendationReason?: string;
+        unsupported?: boolean;
+        hidden?: boolean;
+    };
     getRuntimePath(installation: TInstallation): string;
     getRuntimeSource(installation: TInstallation): string;
     createRuntimeMetadata(context: vscode.ExtensionContext, installation: TInstallation, logChannel: vscode.LogOutputChannel): LanguageRuntimeMetadata;
@@ -343,6 +358,10 @@ export interface ILanguageRuntimeProvider<TInstallation = unknown> {
      */
     setWorkingDirectory?(session: ILanguageRuntimeSession, workingDirectory: string): Promise<void>;
     shouldRecommendForWorkspace?(): Promise<boolean>;
+    /** Applies only to a positive workspace recommendation, never to cached discovery. */
+    readonly workspaceRecommendationBehavior?: LanguageRuntimeStartupBehavior;
+    /** Resolve an explicitly configured interpreter before starting a saved affiliation. */
+    pinnedWorkspaceRuntime?(): Promise<LanguageRuntimeMetadata | undefined>;
     getDiscoveryRootSignature?(): Promise<RuntimeRootSignature>;
     getSessionIdPrefix?(sessionMode: LanguageSessionMode): string;
     /** Publishes installations discovered after the initial enumeration settles. */
@@ -456,6 +475,8 @@ export interface RuntimeClearOutputMessage extends RuntimeProtocolMessage {
 export interface RuntimeUpdateOutputMessage extends RuntimeProtocolMessage {
     kind: string;
     data: Record<string, unknown>;
+    /** MIME-specific display metadata supplied with this update. */
+    outputMetadata?: Record<string, unknown>;
     output_id: string;
 }
 export interface RuntimeIPyWidgetMessage extends RuntimeProtocolMessage {
@@ -579,6 +600,8 @@ export interface ILanguageRuntimeSession {
     listClients(type?: LanguageRuntimeClientType): Promise<Record<string, string>>;
     replyToPrompt(id: string, reply: string): Promise<void>;
     interrupt(): Promise<void>;
+    /** Fires with the execution ID when queued or submitted work is cancelled or rejected. */
+    readonly onDidCancelExecution?: vscode.Event<string>;
     setWorkingDirectory(workingDirectory: string): Promise<void>;
     restart(workingDirectory?: string): Promise<void>;
     shutdown(exitReason?: RuntimeExitReason): Promise<void>;
@@ -622,6 +645,10 @@ export interface LanguageRuntimePackage {
     publishedDate?: string;
     attached?: boolean;
     outdated?: boolean;
+    /** Provided by the interpreter bundle, possibly alongside a user-installed copy. */
+    bundled?: boolean;
+    /** Version installed in the environment independently of the bundle. */
+    environmentVersion?: string;
     description?: string;
     title?: string;
     author?: string;
@@ -672,7 +699,12 @@ export interface PackageSpec {
     name: string;
     version?: string;
 }
+export interface PackageSearchOptions {
+    /** Look up one package name for a background availability check, e.g. after a Console error. */
+    readonly exact?: boolean;
+}
 export interface ILanguageRuntimePackageManager {
+    dispose?(): void;
     packageRepositoryUrl?(token?: vscode.CancellationToken): Promise<string | undefined>;
     repositoryRequest?(request: PackageRepositoryRequest, token?: vscode.CancellationToken): Promise<PackageRepositoryResponse>;
     getPackageDetail?(name: string, token?: vscode.CancellationToken): Promise<Partial<LanguageRuntimePackage> | undefined>;
@@ -681,7 +713,7 @@ export interface ILanguageRuntimePackageManager {
     uninstallPackages(packageNames: string[], token?: vscode.CancellationToken): Promise<void>;
     updatePackages(packages: PackageSpec[], token?: vscode.CancellationToken): Promise<void>;
     updateAllPackages(token?: vscode.CancellationToken): Promise<void>;
-    searchPackages(query: string, token?: vscode.CancellationToken): Promise<LanguageRuntimePackage[]>;
+    searchPackages(query: string, token?: vscode.CancellationToken, options?: PackageSearchOptions): Promise<LanguageRuntimePackage[]>;
     searchPackageVersions(name: string, token?: vscode.CancellationToken): Promise<string[]>;
     getPackageMetadata?(packageNames: string[], token?: vscode.CancellationToken): Promise<Map<string, Partial<LanguageRuntimePackage>> | undefined>;
 }
@@ -708,7 +740,7 @@ export interface IPositronPackagesInstance {
     uninstallPackages(packageNames: string[], token?: vscode.CancellationToken): Promise<void>;
     updatePackages(packages: PackageSpec[], token?: vscode.CancellationToken): Promise<void>;
     updateAllPackages(token?: vscode.CancellationToken): Promise<void>;
-    searchPackages(query: string, token?: vscode.CancellationToken): Promise<LanguageRuntimePackage[]>;
+    searchPackages(query: string, token?: vscode.CancellationToken, options?: PackageSearchOptions): Promise<LanguageRuntimePackage[]>;
     searchPackageVersions(name: string, token?: vscode.CancellationToken): Promise<string[]>;
 }
 export interface IPositronPackagesService extends vscode.Disposable {
@@ -733,7 +765,7 @@ export interface IPositronPackagesService extends vscode.Disposable {
     uninstallPackages(packageNames: string[], token?: vscode.CancellationToken): Promise<void>;
     updatePackages(packages: PackageSpec[], token?: vscode.CancellationToken): Promise<void>;
     updateAllPackages(token?: vscode.CancellationToken): Promise<void>;
-    searchPackages(query: string, token?: vscode.CancellationToken): Promise<LanguageRuntimePackage[]>;
+    searchPackages(query: string, token?: vscode.CancellationToken, options?: PackageSearchOptions): Promise<LanguageRuntimePackage[]>;
     searchPackageVersions(name: string, token?: vscode.CancellationToken): Promise<string[]>;
 }
 export interface INotebookSessionUriChangedEvent {
@@ -804,13 +836,19 @@ export interface IRuntimeSessionService {
     watchUiClient(sessionId: string, handler: (uiClient: IUiClientInstance) => vscode.Disposable | void): vscode.Disposable;
     selectInstallation<TInstallation = unknown>(languageId: string, options?: ILanguageInstallationPickerOptions): Promise<TInstallation | undefined>;
 }
+export interface ICodeExecutionObserver {
+    /** Called when the execution reaches Idle without a runtime error. */
+    onFinished?(): void;
+    /** Called for a runtime error, cancellation, or session termination. */
+    onFailed?(error: Error): void;
+}
 export interface IPositronConsoleService {
     readonly onDidChangeConsoleWidth: vscode.Event<number>;
     revealConsole(preserveFocus?: boolean): Promise<void>;
     focusConsole(): Promise<void>;
     showConsole(): Promise<void>;
     getConsoleWidth(): number;
-    executeCode(languageId: string, sessionId: string | undefined, code: string, attribution: ICodeExecutionAttribution, focus: boolean, allowIncomplete?: boolean, mode?: RuntimeCodeExecutionMode, errorBehavior?: RuntimeErrorBehavior, executionId?: string, documentUri?: vscode.Uri, executionMetadata?: Record<string, unknown>): Promise<string>;
+    executeCode(languageId: string, sessionId: string | undefined, code: string, attribution: ICodeExecutionAttribution, focus: boolean, allowIncomplete?: boolean, mode?: RuntimeCodeExecutionMode, errorBehavior?: RuntimeErrorBehavior, executionId?: string, documentUri?: vscode.Uri, executionMetadata?: Record<string, unknown>, observer?: ICodeExecutionObserver): Promise<string>;
 }
 export interface IPositronHelpService {
     showHelpTopic(languageId: string, topic: string): Promise<boolean>;
@@ -1024,6 +1062,8 @@ export interface IDataExplorerBackendTransport extends vscode.Disposable {
     readonly datasetId?: string;
     readonly clientId?: string;
     readonly onDidEmitEvent?: vscode.Event<IDataExplorerBackendEvent>;
+    /** Rebuild the dataset from its source. Omit for read-only snapshots. */
+    refresh?(): Promise<void>;
     handleRpc(request: IDataExplorerBackendRpcRequest): Promise<unknown>;
 }
 /**
@@ -1327,6 +1367,8 @@ export interface IDataConnectionProfile {
     connectionName: string;
     mechanismId: string;
     parameterValues: DataConnectionParameterValues;
+    /** Chosen at creation. Existing profiles default to global storage. */
+    readonly scope?: 'workspace' | 'global';
     autoConnect?: boolean;
 }
 export interface ISupervisorFrameworkApi {

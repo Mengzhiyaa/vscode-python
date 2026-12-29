@@ -10,6 +10,7 @@ import { createDeferred } from '../../../common/utils/async';
 import { Common, CreateEnv } from '../../../common/utils/localize';
 import { traceError, traceInfo, traceLog, traceVerbose } from '../../../logging';
 import { CreateEnvironmentOptionsInternal, CreateEnvironmentProgress } from '../types';
+import { workspaceEnvironmentPath } from '../common/workspaceEnvironmentPath';
 import { pickWorkspaceFolder } from '../common/workspaceSelection';
 import { IInterpreterQuickPick } from '../../../interpreter/configuration/types';
 import { EnvironmentType, PythonEnvironment } from '../../info';
@@ -345,7 +346,7 @@ export class VenvCreationProvider implements CreateEnvironmentProvider {
                 if (interpreter && workspace) {
                     envPath = await createVenv(workspace, interpreter, args, progress, token);
                     if (envPath) {
-                        return { path: envPath, workspaceFolder: workspace };
+                        return { path: await workspaceEnvironmentPath(workspace.uri.fsPath, envPath), workspaceFolder: workspace };
                     }
                     throw new Error('Failed to create virtual environment. See Output > Python for more info.');
                 }

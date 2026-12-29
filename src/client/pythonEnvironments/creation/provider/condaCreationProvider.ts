@@ -6,6 +6,7 @@ import * as path from 'path';
 import { Commands, PVSC_EXTENSION_ID } from '../../../common/constants';
 import { traceError, traceInfo, traceLog } from '../../../logging';
 import { CreateEnvironmentProgress } from '../types';
+import { workspaceEnvironmentPath } from '../common/workspaceEnvironmentPath';
 import { pickWorkspaceFolder } from '../common/workspaceSelection';
 import { execObservable } from '../../../common/process/rawProcessApis';
 import { createDeferred } from '../../../common/utils/async';
@@ -284,7 +285,7 @@ async function createEnvironment(options?: CreateEnvironmentOptions): Promise<Cr
                 );
 
                 if (envPath) {
-                    return { path: envPath, workspaceFolder: workspace };
+                    return { path: await workspaceEnvironmentPath(workspace.uri.fsPath, envPath), workspaceFolder: workspace };
                 }
 
                 throw new Error('Failed to create conda environment. See Output > Python for more info.');

@@ -188,27 +188,40 @@ suite('Smoke Test: Python Supervisor integration', function () {
 
     test('interrupts, restarts, and deletes the Python console session', async () => {
         const session = await startPythonConsole();
+        const executionId = crypto.randomUUID();
+        let executionState: string | undefined;
         const states: string[] = [];
-        const errors: string[] = [];
+        const errorNames: string[] = [];
         const disposables = [
             session.onDidChangeRuntimeState((state) => {
                 states.push(state);
                 console.log(`[Python Supervisor smoke] Session ${session.sessionId}: ${state}`);
             }),
-            session.onDidReceiveRuntimeMessageError((message) => errors.push(message.message)),
+            // The interrupt request can emit its own idle status before the execution finishes.
+            session.onDidReceiveRuntimeMessageState((message) => {
+                if (message.parent_id === executionId) {
+                    executionState = message.state;
+                }
+            }),
+            session.onDidReceiveRuntimeMessageError((message) => {
+                if (message.parent_id === executionId) {
+                    // Python's KeyboardInterrupt can have an empty exception message.
+                    errorNames.push(message.name);
+                }
+            }),
         ];
 
         try {
             session.execute(
                 'import time\nwhile True:\n    time.sleep(0.1)',
-                crypto.randomUUID(),
+                executionId,
                 undefined,
                 undefined,
                 { source: 'python.supervisor.smokeTest.interrupt' },
             );
             await runStage('wait for Python console to become busy', () =>
                 waitForCondition(
-                    async () => session.state === 'busy',
+                    async () => executionState === 'busy' && session.state === 'busy',
                     CONDITION_TIMEOUT,
                     `Python Supervisor console did not become busy (states: ${states.join(', ')})`,
                 ),
@@ -217,17 +230,29 @@ suite('Smoke Test: Python Supervisor integration', function () {
             await runStage('interrupt Python console', () =>
                 supervisorApi.services.runtimeSessionService.interruptSession(session.sessionId),
             );
-            await runStage('wait for Python console to become idle after interrupt', () =>
+            await runStage('wait for the interrupted Python execution to finish', () =>
                 waitForCondition(
-                    async () => isIdle(session),
+                    async () => executionState === 'idle' && isIdle(session) && errorNames.length > 0,
                     CONDITION_TIMEOUT,
-                    `Python Supervisor console did not return to idle after interrupt (states: ${states.join(', ')})`,
+                    `Expected a runtime error and idle status for interrupted execution ${executionId}`,
                 ),
             );
             assert.ok(states.includes('busy'), `Expected a busy state; observed: ${states.join(', ')}`);
             assert.ok(
-                errors.some((message) => message.includes('KeyboardInterrupt')),
-                `Expected KeyboardInterrupt after interrupt; received: ${errors.join(', ')}`,
+                errorNames.includes('KeyboardInterrupt'),
+                `Expected KeyboardInterrupt after interrupt; received: ${errorNames.join(', ')}`,
+            );
+
+            // Kallichore can restart without emitting a separate 'restarting' state.
+            // Check that the Python namespace is reset even when the session ID stays the same.
+            const marker = `SUPERVISOR_RESTART_${crypto.randomUUID().replace(/-/g, '')}`;
+            const probe = `print("${marker}", "${marker}" in globals())`;
+            const beforeRestart = await runStage('set a Python variable before restart', (token) =>
+                executeAndCollectOutput(session, `${marker} = True\n${probe}`, token),
+            );
+            assert.ok(
+                beforeRestart.includes(`${marker} True`),
+                `Failed to set restart marker; received: ${beforeRestart}`,
             );
 
             states.length = 0;
@@ -244,15 +269,12 @@ suite('Smoke Test: Python Supervisor integration', function () {
                     `Python Supervisor console did not become idle after restart (states: ${states.join(', ')})`,
                 ),
             );
-            assert.ok(states.includes('restarting'), `Expected a restarting state; observed: ${states.join(', ')}`);
-
-            const marker = `SUPERVISOR_RESTART_${crypto.randomUUID().replace(/-/g, '')}`;
-            const output = await runStage('execute Python code after restart', (token) =>
-                executeAndCollectOutput(session, `print(${JSON.stringify(marker)})`, token),
+            const afterRestart = await runStage('check the Python namespace after restart', (token) =>
+                executeAndCollectOutput(session, probe, token),
             );
             assert.ok(
-                output.includes(marker),
-                `Expected output after restart to include ${marker}; received: ${output}`,
+                afterRestart.includes(`${marker} False`),
+                `Expected restart to clear ${marker}; received: ${afterRestart}`,
             );
 
             const deleted = await runStage('delete Python console', () =>

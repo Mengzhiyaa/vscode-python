@@ -1,10 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
+import * as path from 'path';
 import { Disposable, Event, EventEmitter, GlobPattern, RelativePattern, Uri, WorkspaceFolder } from 'vscode';
 import { createFileSystemWatcher, getWorkspaceFolder } from '../../../../common/vscodeApis/workspaceApis';
 import { isWindows } from '../../../../common/utils/platform';
-import { arePathsSame } from '../../../common/externalDependencies';
+import { arePathsSame, pathExists } from '../../../common/externalDependencies';
+import { sleep } from '../../../../common/utils/async';
 import { FileChangeType } from '../../../../common/platform/fileSystemWatcher';
 
 export interface PythonWorkspaceEnvEvent {
@@ -39,6 +41,24 @@ export interface PythonWatcher extends Disposable {
  * │       └── python or python.exe <--- This is what we are looking for.
  */
 const WORKSPACE_PATTERN = isWindows() ? '**/python.exe' : '**/python';
+
+// A directory rename or recursive deletion may produce only one event. Also
+// handle Linux creating the executable before the new folder is watched.
+const environmentFolders = '{*,*/*,**/.venv,**/venv,**/.conda,**/.virtualenv,**/.pixi/envs/*}';
+
+async function findEnvironmentPython(folder: string): Promise<string | undefined> {
+    const executable = path.join(folder, 'bin', 'python');
+    for (let attempt = 0; attempt < 10; attempt++) {
+        if (await pathExists(executable)) {
+            return executable;
+        }
+        if (!(await pathExists(path.join(folder, 'pyvenv.cfg')))) {
+            return undefined;
+        }
+        await sleep(200);
+    }
+    return undefined;
+}
 
 class PythonWatcherImpl implements PythonWatcher {
     private disposables: Disposable[] = [];
@@ -78,8 +98,27 @@ class PythonWatcherImpl implements PythonWatcher {
             }),
         );
 
+        const folders = createFileSystemWatcher(
+            new RelativePattern(wf, environmentFolders),
+            process.platform !== 'linux',
+            true,
+            false,
+        );
+        let disposed = false;
+        disposables.push(
+            folders,
+            folders.onDidDelete(uri => this.fireWorkspaceEvent(FileChangeType.Deleted, wf, uri)),
+            folders.onDidCreate(async uri => {
+                const executable = await findEnvironmentPython(uri.fsPath);
+                if (executable && !disposed) {
+                    this.fireWorkspaceEvent(FileChangeType.Created, wf, Uri.file(executable));
+                }
+            }),
+        );
+
         const disposable = {
             dispose: () => {
+                disposed = true;
                 disposables.forEach((d) => d.dispose());
                 this._disposeMap.delete(wf.uri.fsPath);
             },
